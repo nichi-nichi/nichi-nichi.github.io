@@ -21,6 +21,17 @@
                     "source": "**",
                     "destination": "/index.html"
                 }
+            ],
+            "headers": [
+                {
+                    "source": "**/*.@(js|html|css)",
+                    "headers": [
+                        {
+                            "key": "Cache-Control",
+                            "value": "no-cache"
+                        }
+                    ]
+                }
             ]
         },
         {
@@ -40,6 +51,17 @@
                 {
                     "source": "**",
                     "destination": "/index.html"
+                }
+            ],
+            "headers": [
+                {
+                    "source": "**/*.@(js|html|css)",
+                    "headers": [
+                        {
+                            "key": "Cache-Control",
+                            "value": "no-cache"
+                        }
+                    ]
                 }
             ]
         }
