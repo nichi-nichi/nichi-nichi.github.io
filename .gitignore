@@ -2,3 +2,7 @@
 js/env.js
 .agent/
 .gemini/
+
+# Dependencies are reinstalled with npm install; never commit them
+node_modules/
+nichinichi-app/node_modules/
