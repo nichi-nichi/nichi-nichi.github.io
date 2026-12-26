@@ -80,20 +80,25 @@ export const API = {
     // Copy records written before ledgers existed (users/{uid}/transactions, users/{uid}/projects)
     // into the main ledger. Copy only, never delete: older clients may still write to the legacy paths,
     // so this is safe to re-run. Only docs missing from the main ledger are copied.
-    async _backfillLegacy(uid, userData, userDocRef, mainTxIds, mainProjectIds, force = false) {
+    async _backfillLegacy(uid, userData, userDocRef, countPromise, loadMainIds, force = false) {
         const copied = { txDocs: [], projDocs: [] };
         const legacyTx = collection(db, 'users', uid, 'transactions');
         const legacyProj = collection(db, 'users', uid, 'projects');
 
-        const [txCountSnap, projCountSnap] = await Promise.all([
-            getCountFromServer(legacyTx),
-            getCountFromServer(legacyProj)
-        ]);
+        const [txCountSnap, projCountSnap] = await countPromise;
         const txCount = readCount(txCountSnap);
         const projCount = readCount(projCountSnap);
 
-        // legacyTxSeen: count at the last successful copy. Same count means nothing new was added.
-        if (txCount > 0 && (force || txCount !== userData.legacyTxSeen)) {
+        // legacyTxSeen / legacyProjSeen: counts at the last successful copy. Same counts mean nothing
+        // new was added, so the usual load stops here after two cheap count queries.
+        const needTx = txCount > 0 && (force || txCount !== userData.legacyTxSeen);
+        const needProj = projCount > 0 && (force || projCount !== userData.legacyProjSeen);
+        const legacyArray = userData.projects || [];
+        if (!needTx && !needProj && legacyArray.length === 0) return copied;
+
+        const { mainTxIds, mainProjectIds } = await loadMainIds();
+
+        if (needTx) {
             const snap = await getDocs(legacyTx);
             const missing = snap.docs.filter(d => !mainTxIds.has(d.id));
             for (let i = 0; i < missing.length; i += 450) {
@@ -106,7 +111,7 @@ export const API = {
             console.log(`[API] Copied ${missing.length} legacy transactions into main ledger`);
         }
 
-        if (projCount > 0) {
+        if (needProj) {
             const snap = await getDocs(legacyProj);
             const missing = snap.docs.filter(d => !mainProjectIds.has(d.id));
             if (missing.length) {
@@ -115,10 +120,10 @@ export const API = {
                 await batch.commit();
             }
             copied.projDocs = missing.map(d => ({ id: d.id, ...d.data() }));
+            await updateDoc(userDocRef, { legacyProjSeen: projCount });
         }
 
         // Oldest layout: projects stored as an array on the user doc
-        const legacyArray = userData.projects || [];
         if (legacyArray.length > 0) {
             const batch = writeBatch(db);
             const newlyCopied = [];
@@ -145,13 +150,19 @@ export const API = {
         const userDocRef = doc(db, 'users', uid);
         await this._ensureLedgers(uid);
 
-        const [userSnap, mainTx, mainProj] = await Promise.all([
+        const [userSnap, mainTx, mainProj, txCountSnap, projCountSnap] = await Promise.all([
             getDoc(userDocRef),
             getDocs(txCol(uid, MAIN_LEDGER_ID)),
-            getDocs(projectCol(uid, MAIN_LEDGER_ID))
+            getDocs(projectCol(uid, MAIN_LEDGER_ID)),
+            getCountFromServer(collection(db, 'users', uid, 'transactions')),
+            getCountFromServer(collection(db, 'users', uid, 'projects'))
         ]);
+        const mainIds = {
+            mainTxIds: new Set(mainTx.docs.map(d => d.id)),
+            mainProjectIds: new Set(mainProj.docs.map(d => d.id))
+        };
         const copied = await this._backfillLegacy(uid, userSnap.data() || {}, userDocRef,
-            new Set(mainTx.docs.map(d => d.id)), new Set(mainProj.docs.map(d => d.id)), true);
+            Promise.resolve([txCountSnap, projCountSnap]), async () => mainIds, true);
         return { tx: copied.txDocs.length, projects: copied.projDocs.length, txTotal: mainTx.docs.length + copied.txDocs.length };
     },
 
@@ -348,7 +359,7 @@ export const API = {
         try {
             // 1. User doc (config, categories, ... shared by all ledgers). Lazy init on first login.
             const userDocRef = doc(db, 'users', uid);
-            const userSnapshot = await getDoc(userDocRef);
+            const [userSnapshot, ledgers] = await Promise.all([getDoc(userDocRef), this._ensureLedgers(uid)]);
 
             let userData = userSnapshot.exists() ? userSnapshot.data() : null;
 
@@ -367,15 +378,16 @@ export const API = {
                 await setDoc(userDocRef, userData);
             }
 
-            // 2. Ledgers: make sure the main ledger exists, resolve the active one
-            const ledgers = await this._ensureLedgers(uid);
+            // 2. Resolve the active ledger
             activeLedgerId = ledgers.some(l => l.id === userData.activeLedgerId) ? userData.activeLedgerId : MAIN_LEDGER_ID;
 
             // 3. Transactions & projects of the active ledger
-            const [txSnapshot, projSnapshot, ledgerSnapshot] = await Promise.all([
+            const [txSnapshot, projSnapshot, ledgerSnapshot, txCountSnap, projCountSnap] = await Promise.all([
                 getDocs(query(txCol(uid, activeLedgerId), orderBy('spendDate', 'desc'))),
                 getDocs(projectCol(uid, activeLedgerId)),
-                getDoc(ledgerRef(uid, activeLedgerId))
+                getDoc(ledgerRef(uid, activeLedgerId)),
+                getCountFromServer(collection(db, 'users', uid, 'transactions')),
+                getCountFromServer(collection(db, 'users', uid, 'projects'))
             ]);
 
             // Friends live on the ledger. A ledger without the field yet gets an empty list,
@@ -396,14 +408,15 @@ export const API = {
             //    the error is reported to the caller so it never fails silently)
             let backfillError = null;
             try {
-                let mainTxIds = new Set(transactions.map(t => t.id));
-                let mainProjectIds = new Set(userProjects.map(p => p.id));
-                if (activeLedgerId !== MAIN_LEDGER_ID) {
+                // Ids already in the main ledger are only fetched when there is something to copy
+                const loadMainIds = async () => {
+                    if (activeLedgerId === MAIN_LEDGER_ID) {
+                        return { mainTxIds: new Set(transactions.map(t => t.id)), mainProjectIds: new Set(userProjects.map(p => p.id)) };
+                    }
                     const [mainTx, mainProj] = await Promise.all([getDocs(txCol(uid, MAIN_LEDGER_ID)), getDocs(projectCol(uid, MAIN_LEDGER_ID))]);
-                    mainTxIds = new Set(mainTx.docs.map(d => d.id));
-                    mainProjectIds = new Set(mainProj.docs.map(d => d.id));
-                }
-                const copied = await this._backfillLegacy(uid, userData, userDocRef, mainTxIds, mainProjectIds);
+                    return { mainTxIds: new Set(mainTx.docs.map(d => d.id)), mainProjectIds: new Set(mainProj.docs.map(d => d.id)) };
+                };
+            const copied = await this._backfillLegacy(uid, userData, userDocRef, Promise.resolve([txCountSnap, projCountSnap]), loadMainIds);
                 if (activeLedgerId === MAIN_LEDGER_ID) {
                     if (copied.txDocs.length) {
                         transactions = [...transactions, ...copied.txDocs].sort((a, b) => (a.spendDate < b.spendDate ? 1 : -1));
