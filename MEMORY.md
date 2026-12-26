@@ -18,6 +18,8 @@
 - 編輯頁「刪除此筆資料」曾經刪到最新一筆（送出未定義的 `form.row`），2026-12-26 修正為送出 `form.id`。
 - `importData` 曾把 `projects` 寫回使用者文件的舊陣列，之後每次載入都因 `deleteField` 未匯入而失敗；現已改寫入目前帳本的 `projects` 子集合。
 - 規則部署的目標名稱是 `firestore:rules`，寫成 `firestore.rules` 會回報找不到目標。
+- 舊資料搬移曾連續兩版失效（2026-12-26）：一是把 `count()` 函式當數字比較，二是把 `getCountFromServer(...)` 又包進 `getDocs()` 而拋錯。錯誤被 `try/catch` 吞掉，畫面完全沒有徵兆。教訓：背景搬移的錯誤一定要回報到畫面，並提供手動觸發按鈕（設定 → 帳本 → 匯入舊資料）。
+- 驗證 `js/api.js` 的方法：本機沒有 Java，無法跑 Firebase 模擬器。改用嚴格的記憶體假資料庫（`getDocs` 只接受查詢或集合、筆數是函式、批次上限 500）跑真正的 `api.js`。
 
 ## 待辦
 - 第二階段：使用者確認正式站無誤後，清除舊路徑 `users/{uid}/transactions`、`users/{uid}/projects` 的文件，並移除載入時的筆數檢查。
