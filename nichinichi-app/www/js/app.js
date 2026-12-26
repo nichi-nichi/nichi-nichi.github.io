@@ -447,9 +447,6 @@ createApp({
                     activeLedgerId.value = data.activeLedgerId || null;
                     localStorage.setItem(`active_ledger_${currentUser.value.uid}`, activeLedgerId.value || 'main');
                     localStorage.setItem(`cache_ledgers_${currentUser.value.uid}`, JSON.stringify(ledgers.value));
-                    if (data.backfillError && !isSilent) {
-                        dialog.alert("舊資料搬移未完成：" + data.backfillError + "\n可到 設定 → 帳本 按「匯入舊資料」重試。", "error");
-                    }
                 }
 
                 categories.value = data.categories || [];

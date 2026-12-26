@@ -8,7 +8,8 @@
     - Data model: `users/{uid}/ledgers/{ledgerId}` with `transactions` and `projects` subcollections; `users/{uid}.activeLedgerId` records the ledger in use.
     - Settings → Account → 帳本: list, add (switches to the new ledger), switch, rename, and delete (empty, non-default ledgers only). The header shows the active ledger once there is more than one.
     - Existing data is copied into the default ledger (`main`, "主帳本") automatically on first load. The copy is non-destructive and re-runs when records are added from an older client.
-    - Share links are pinned to the ledger that was active when the link was created; links created before this change keep showing the main ledger.
+    - Loading reads only the active ledger. The pre-ledger data is never read during a load; it is copied solely by the manual 匯入舊資料 action in 設定 → 帳本.
+- Share links are pinned to the ledger that was active when the link was created; links created before this change keep showing the main ledger.
     - "刪除記帳資料" and "註銷帳戶" now cover every ledger, the pre-ledger paths and the `projects` subcollection.
     - Firestore rules: new `ledgers` block (owner access; viewers can read ledger transactions while a share link is active). The file is now based on the rules live in the Firebase console, which differed from the old copy in the repo.
 

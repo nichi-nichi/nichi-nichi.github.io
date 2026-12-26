@@ -77,9 +77,9 @@ export const API = {
         return snap.docs.map(d => ({ id: d.id, name: d.data().name }));
     },
 
-    // Copy records written before ledgers existed (users/{uid}/transactions, users/{uid}/projects)
-    // into the main ledger. Copy only, never delete: older clients may still write to the legacy paths,
-    // so this is safe to re-run. Only docs missing from the main ledger are copied.
+    // Copy records from the pre-ledger backup paths (users/{uid}/transactions, /projects) into the
+    // main ledger. Copy only, never delete, and only docs missing from the main ledger are copied.
+    // Runs on demand (importLegacyData), never during a normal load.
     async _backfillLegacy(uid, userData, userDocRef, countPromise, loadMainIds, force = false) {
         const copied = { txDocs: [], projDocs: [] };
         const legacyTx = collection(db, 'users', uid, 'transactions');
@@ -89,8 +89,7 @@ export const API = {
         const txCount = readCount(txCountSnap);
         const projCount = readCount(projCountSnap);
 
-        // legacyTxSeen / legacyProjSeen: counts at the last successful copy. Same counts mean nothing
-        // new was added, so the usual load stops here after two cheap count queries.
+        // legacyTxSeen / legacyProjSeen: counts at the last successful copy.
         const needTx = txCount > 0 && (force || txCount !== userData.legacyTxSeen);
         const needProj = projCount > 0 && (force || projCount !== userData.legacyProjSeen);
         const legacyArray = userData.projects || [];
@@ -382,12 +381,10 @@ export const API = {
             activeLedgerId = ledgers.some(l => l.id === userData.activeLedgerId) ? userData.activeLedgerId : MAIN_LEDGER_ID;
 
             // 3. Transactions & projects of the active ledger
-            const [txSnapshot, projSnapshot, ledgerSnapshot, txCountSnap, projCountSnap] = await Promise.all([
+            const [txSnapshot, projSnapshot, ledgerSnapshot] = await Promise.all([
                 getDocs(query(txCol(uid, activeLedgerId), orderBy('spendDate', 'desc'))),
                 getDocs(projectCol(uid, activeLedgerId)),
-                getDoc(ledgerRef(uid, activeLedgerId)),
-                getCountFromServer(collection(db, 'users', uid, 'transactions')),
-                getCountFromServer(collection(db, 'users', uid, 'projects'))
+                getDoc(ledgerRef(uid, activeLedgerId))
             ]);
 
             // Friends live on the ledger. A ledger without the field yet gets an empty list,
@@ -404,29 +401,8 @@ export const API = {
             }));
             let userProjects = projSnapshot.docs.map(d => ({ ...d.data(), id: d.id }));
 
-            // 4. Bring records written before ledgers existed into the main ledger (best effort;
-            //    the error is reported to the caller so it never fails silently)
-            let backfillError = null;
-            try {
-                // Ids already in the main ledger are only fetched when there is something to copy
-                const loadMainIds = async () => {
-                    if (activeLedgerId === MAIN_LEDGER_ID) {
-                        return { mainTxIds: new Set(transactions.map(t => t.id)), mainProjectIds: new Set(userProjects.map(p => p.id)) };
-                    }
-                    const [mainTx, mainProj] = await Promise.all([getDocs(txCol(uid, MAIN_LEDGER_ID)), getDocs(projectCol(uid, MAIN_LEDGER_ID))]);
-                    return { mainTxIds: new Set(mainTx.docs.map(d => d.id)), mainProjectIds: new Set(mainProj.docs.map(d => d.id)) };
-                };
-            const copied = await this._backfillLegacy(uid, userData, userDocRef, Promise.resolve([txCountSnap, projCountSnap]), loadMainIds);
-                if (activeLedgerId === MAIN_LEDGER_ID) {
-                    if (copied.txDocs.length) {
-                        transactions = [...transactions, ...copied.txDocs].sort((a, b) => (a.spendDate < b.spendDate ? 1 : -1));
-                    }
-                    userProjects = [...userProjects, ...copied.projDocs];
-                }
-            } catch (e) {
-                backfillError = e.message || String(e);
-                console.error("[API] Legacy backfill failed:", e);
-            }
+            // The legacy paths (users/{uid}/transactions, /projects) are a backup the app no longer
+            // reads. They are only copied by the manual 匯入舊資料 action (importLegacyData).
 
             return {
                 categories: userData.categories || DEFAULTS.categories,
@@ -437,7 +413,6 @@ export const API = {
                 transactions: transactions,
                 ledgers: ledgers,
                 activeLedgerId: activeLedgerId,
-                backfillError: backfillError,
                 stats: {} // Calc on frontend now
             };
 
