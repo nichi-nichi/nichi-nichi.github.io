@@ -3,10 +3,11 @@
 ## 部署與推送（每次都先核對目的地）
 - Firebase 一律明確帶 `--project project-2096109701191973112`。這個目錄下 CLI 記住的作用中專案是別的專案（JING），沒帶 `--project` 會部署到錯的地方。
 - 正式站：`npm run deploy:prod`（`nichi-nichi.web.app`）。測試站：`npm run deploy:beta`（`nichinichi-beta.web.app`）。順序：先 beta，使用者確認後才上正式。
+- **每次更新正式站都要同步 `git push deploy main`**（2026-12-26 使用者決策）。GitHub 只作為程式碼備份，**不建置網頁**：`nichi-nichi.github.io` 不是發布目標，倉庫內也不要再加入 GitHub Pages 的工作流程。
 - **不要用**裸的 `firebase deploy`（會同時發兩個站）或 `--only hosting:prod`（target 指向預設站，不是正式站）。
 - 規則：`firebase deploy --only firestore:rules --project ...`（冒號）。部署前先比對線上版本。
-- Git 推送目標是 `deploy` remote（`nichi-nichi/nichi-nichi.github.io`，push 到 `main` 會自動發布 GitHub Pages）。`origin` 屬於另一個 GitHub 帳號，目前不推送。
-- 推送與發布前先向使用者確認。
+- Git 推送目標是 `deploy` remote（`nichi-nichi/nichi-nichi.github.io` 的 `main`，僅備份、不建置網頁）。`origin` 屬於另一個 GitHub 帳號，目前不推送。
+- 推送前先 `git push --dry-run deploy main` 核對目的地。
 
 ## 架構
 - Vue 3 全域版 + Tailwind CDN，無建置步驟。頁面是 Options API 元件加內嵌 template，只透過 `API.*`（`js/api.js`）與 props/events 溝通，不直接碰 Firestore。
