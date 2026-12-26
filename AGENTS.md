@@ -17,7 +17,8 @@
 ## 資料模型
 - 帳本（ledger）：`users/{uid}/ledgers/{ledgerId}`，其下 `transactions`、`projects` 子集合各自獨立。`users/{uid}.activeLedgerId` 記錄使用中的帳本，預設帳本 id 固定為 `main`。
 - 帳號層級共用：`config`、`categories`、`paymentMethods`、`friends`、`shared_links`。
-- 舊路徑 `users/{uid}/transactions`、`users/{uid}/projects` 在帳本功能上線後為唯讀；新版載入時會把缺少的紀錄複製進 `main`（只複製不刪除）。清理舊路徑是待辦的第二階段。
+- 舊路徑 `users/{uid}/transactions`、`users/{uid}/projects` 在帳本功能上線後為唯讀的**備份**；新版載入時會把缺少的紀錄複製進 `main`（只複製不刪除）。真實使用者的帳號文件上有 `legacyBackupNote` 欄位說明這件事。清理舊路徑是待辦的第二階段。
+- `node_modules` 不進版控（已加入 `.gitignore`）。
 - 分享連結帶 `ledgerId`，固定指向建立當下的帳本；沒有 `ledgerId` 的舊連結對應 `main`。
 - 總額全是前端即時加總，資料庫不存彙總值。
 
