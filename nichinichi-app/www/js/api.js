@@ -52,6 +52,12 @@ const LEDGER_NAME_MAX = 20;
 // Ledger used by every write; kept in sync with users/{uid}.activeLedgerId by fetchInitialData / setActiveLedger
 let activeLedgerId = MAIN_LEDGER_ID;
 
+// AggregateQuerySnapshot.data().count is a function in SDK 10.x and a number in newer versions
+const readCount = (snap) => {
+    const count = snap.data().count;
+    return typeof count === "function" ? count() : count;
+};
+
 const cleanLedgerName = (name) => {
     const clean = String(name || '').trim();
     if (!clean) throw new Error('請輸入帳本名稱');
@@ -82,8 +88,8 @@ export const API = {
             getDocs(getCountFromServer(legacyTx)),
             getDocs(getCountFromServer(legacyProj))
         ]);
-        const txCount = txCountSnap.data().count;
-        const projCount = projCountSnap.data().count;
+        const txCount = readCount(txCountSnap);
+        const projCount = readCount(projCountSnap);
 
         // legacyTxSeen: count at the last successful copy. Same count means nothing new was added.
         if (txCount > 0 && txCount !== userData.legacyTxSeen) {
@@ -176,7 +182,7 @@ export const API = {
             getDocs(getCountFromServer(txCol(uid, ledgerId))),
             getDocs(getCountFromServer(projectCol(uid, ledgerId)))
         ]);
-        if (txCount.data().count > 0 || projCount.data().count > 0) {
+        if (readCount(txCount) > 0 || readCount(projCount) > 0) {
             throw new Error('此帳本尚有紀錄或旅行計畫，無法刪除');
         }
         await deleteDoc(ledgerRef(uid, ledgerId));

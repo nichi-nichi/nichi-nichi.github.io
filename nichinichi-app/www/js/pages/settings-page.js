@@ -134,53 +134,6 @@ export const SettingsPage = {
             </div>
         </div>
 
-        <!-- 3. 介面自定義 -->
-        <div class="bg-white p-6 rounded-[2rem] muji-shadow border border-bdr-subtle space-y-6">
-            <div class="flex flex-col space-y-1 px-2">
-                <h3 class="text-[10px] text-txt-secondary uppercase tracking-[0.2em] font-medium">介面自定義</h3>
-                <p class="text-[9px] text-txt-muted">管理支出類別、收入類別與支付方式</p>
-            </div>
-            
-            <div class="space-y-4 px-2">
-                <div class="space-y-6">
-                    <div class="space-y-3">
-                        <span class="text-[9px] text-txt-muted uppercase tracking-widest">支出類別 ({{ expenseCategories.length }})</span>
-                        <div class="grid grid-cols-3 gap-2">
-                            <div v-for="cat in expenseCategories" :key="cat.id" class="flex items-center space-x-1.5 bg-bg-subtle px-2 py-1.5 rounded-lg min-w-0">
-                                <span class="material-symbols-rounded text-[10px] text-txt-secondary shrink-0">{{ cat.icon }}</span>
-                                <span class="text-[9px] text-txt-secondary truncate">{{ cat.name }}</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div v-if="incomeCategories.length > 0" class="space-y-3">
-                        <span class="text-[9px] text-txt-muted uppercase tracking-widest">收入類別 ({{ incomeCategories.length }})</span>
-                        <div class="grid grid-cols-3 gap-2">
-                            <div v-for="cat in incomeCategories" :key="cat.id" class="flex items-center space-x-1.5 bg-bg-subtle px-2 py-1.5 rounded-lg min-w-0">
-                                <span class="material-symbols-rounded text-[10px] text-txt-secondary shrink-0">{{ cat.icon }}</span>
-                                <span class="text-[9px] text-txt-secondary truncate">{{ cat.name }}</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="space-y-3">
-                        <span class="text-[9px] text-txt-muted uppercase tracking-widest">支付方式 ({{ sortedPaymentMethods.length }})</span>
-                        <div class="grid grid-cols-3 gap-2">
-                            <div v-for="pm in sortedPaymentMethods" :key="pm.id" class="flex items-center space-x-1.5 bg-bg-subtle px-2 py-1.5 rounded-lg min-w-0">
-                                <span class="material-symbols-rounded text-[10px] text-txt-secondary shrink-0">{{ pm.icon || 'payments' }}</span>
-                                <span class="text-[9px] text-txt-secondary truncate">{{ pm.name }}</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <button @click="$emit('current-tab-change', 'custom-list')" class="w-full border border-bdr-outline text-txt-secondary py-3 rounded-xl flex items-center justify-center space-x-2 active:scale-95 transition-transform hover:bg-bg-subtle">
-                    <span class="material-symbols-rounded text-base">edit_note</span>
-                    <span class="text-xs font-medium tracking-wide">管理分類與支付方式</span>
-                </button>
-            </div>
-        </div>
-
         <!-- 4. 帳號管理 (ADMIN/VIEWER 模式下置底) -->
         <div v-if="appMode !== 'GUEST'" class="bg-white p-6 rounded-[2rem] muji-shadow border border-bdr-subtle space-y-6">
              <h3 class="text-[10px] text-txt-secondary uppercase tracking-[0.2em] font-medium px-2">Account</h3>
@@ -339,6 +292,53 @@ export const SettingsPage = {
              <div v-if="appMode === 'VIEWER'" class="space-y-3">
                   <div class="text-[10px] text-txt-secondary px-2">閱覽模式 (唯讀)</div>
              </div>
+        </div>
+
+        <!-- 3. 介面自定義 -->
+        <div class="bg-white p-6 rounded-[2rem] muji-shadow border border-bdr-subtle space-y-6">
+            <div class="flex flex-col space-y-1 px-2">
+                <h3 class="text-[10px] text-txt-secondary uppercase tracking-[0.2em] font-medium">介面自定義</h3>
+                <p class="text-[9px] text-txt-muted">管理支出類別、收入類別與支付方式</p>
+            </div>
+            
+            <div class="space-y-4 px-2">
+                <div class="space-y-6">
+                    <div class="space-y-3">
+                        <span class="text-[9px] text-txt-muted uppercase tracking-widest">支出類別 ({{ expenseCategories.length }})</span>
+                        <div class="grid grid-cols-3 gap-2">
+                            <div v-for="cat in expenseCategories" :key="cat.id" class="flex items-center space-x-1.5 bg-bg-subtle px-2 py-1.5 rounded-lg min-w-0">
+                                <span class="material-symbols-rounded text-[10px] text-txt-secondary shrink-0">{{ cat.icon }}</span>
+                                <span class="text-[9px] text-txt-secondary truncate">{{ cat.name }}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div v-if="incomeCategories.length > 0" class="space-y-3">
+                        <span class="text-[9px] text-txt-muted uppercase tracking-widest">收入類別 ({{ incomeCategories.length }})</span>
+                        <div class="grid grid-cols-3 gap-2">
+                            <div v-for="cat in incomeCategories" :key="cat.id" class="flex items-center space-x-1.5 bg-bg-subtle px-2 py-1.5 rounded-lg min-w-0">
+                                <span class="material-symbols-rounded text-[10px] text-txt-secondary shrink-0">{{ cat.icon }}</span>
+                                <span class="text-[9px] text-txt-secondary truncate">{{ cat.name }}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="space-y-3">
+                        <span class="text-[9px] text-txt-muted uppercase tracking-widest">支付方式 ({{ sortedPaymentMethods.length }})</span>
+                        <div class="grid grid-cols-3 gap-2">
+                            <div v-for="pm in sortedPaymentMethods" :key="pm.id" class="flex items-center space-x-1.5 bg-bg-subtle px-2 py-1.5 rounded-lg min-w-0">
+                                <span class="material-symbols-rounded text-[10px] text-txt-secondary shrink-0">{{ pm.icon || 'payments' }}</span>
+                                <span class="text-[9px] text-txt-secondary truncate">{{ pm.name }}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <button @click="$emit('current-tab-change', 'custom-list')" class="w-full border border-bdr-outline text-txt-secondary py-3 rounded-xl flex items-center justify-center space-x-2 active:scale-95 transition-transform hover:bg-bg-subtle">
+                    <span class="material-symbols-rounded text-base">edit_note</span>
+                    <span class="text-xs font-medium tracking-wide">管理分類與支付方式</span>
+                </button>
+            </div>
         </div>
 
         <!-- 使用指南入口 (底部連結) -->
