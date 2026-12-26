@@ -654,7 +654,8 @@ createApp({
             let idToDelete = null;
             let item = null;
 
-            if (typeof row === 'string' && row.startsWith('tx_')) {
+            // String argument is always a transaction id (edit page emits form.id)
+            if (typeof row === 'string' && row) {
                 idToDelete = row;
                 item = transactions.value.find(t => t.id === row);
             } else {
