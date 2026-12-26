@@ -1,7 +1,7 @@
 import {
     db, auth, googleProvider, signInWithPopup, signInWithCredential, signOut, onAuthStateChanged, GoogleAuthProvider,
     collection, doc, setDoc, addDoc, getDocs, updateDoc, deleteDoc, query, orderBy, where, getDoc, writeBatch, arrayUnion, arrayRemove, collectionGroup,
-    reauthenticateWithPopup, reauthenticateWithCredential, serverTimestamp
+    reauthenticateWithPopup, reauthenticateWithCredential, serverTimestamp, getCountFromServer, deleteField
 } from './firebase-config.js';
 
 import { CONFIG } from './config.js';
@@ -40,7 +40,154 @@ const getCurrentUser = () => {
     return user;
 };
 
+// --- Ledgers (帳本) ---
+// Each ledger owns its own transactions and projects under users/{uid}/ledgers/{ledgerId}.
+// Account-level settings (config, categories, paymentMethods, friends) stay on the user doc and are shared.
+const MAIN_LEDGER_ID = 'main';
+const ledgerRef = (uid, ledgerId) => doc(db, 'users', uid, 'ledgers', ledgerId);
+const txCol = (uid, ledgerId) => collection(db, 'users', uid, 'ledgers', ledgerId, 'transactions');
+const projectCol = (uid, ledgerId) => collection(db, 'users', uid, 'ledgers', ledgerId, 'projects');
+const LEDGER_NAME_MAX = 20;
+
+// Ledger used by every write; kept in sync with users/{uid}.activeLedgerId by fetchInitialData / setActiveLedger
+let activeLedgerId = MAIN_LEDGER_ID;
+
+const cleanLedgerName = (name) => {
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('請輸入帳本名稱');
+    if (clean.length > LEDGER_NAME_MAX) throw new Error(`帳本名稱請勿超過 ${LEDGER_NAME_MAX} 個字`);
+    return clean;
+};
+
 export const API = {
+    // --- Ledgers ---
+    async _ensureLedgers(uid) {
+        const snap = await getDocs(query(collection(db, 'users', uid, 'ledgers'), orderBy('createdAt')));
+        if (snap.empty) {
+            await setDoc(ledgerRef(uid, MAIN_LEDGER_ID), { name: '主帳本', createdAt: serverTimestamp() });
+            return [{ id: MAIN_LEDGER_ID, name: '主帳本' }];
+        }
+        return snap.docs.map(d => ({ id: d.id, name: d.data().name }));
+    },
+
+    // Copy records written before ledgers existed (users/{uid}/transactions, users/{uid}/projects)
+    // into the main ledger. Copy only, never delete: older clients may still write to the legacy paths,
+    // so this is safe to re-run. Only docs missing from the main ledger are copied.
+    async _backfillLegacy(uid, userData, userDocRef, mainTxIds, mainProjectIds) {
+        const copied = { txDocs: [], projDocs: [] };
+        const legacyTx = collection(db, 'users', uid, 'transactions');
+        const legacyProj = collection(db, 'users', uid, 'projects');
+
+        const [txCountSnap, projCountSnap] = await Promise.all([
+            getDocs(getCountFromServer(legacyTx)),
+            getDocs(getCountFromServer(legacyProj))
+        ]);
+        const txCount = txCountSnap.data().count;
+        const projCount = projCountSnap.data().count;
+
+        // legacyTxSeen: count at the last successful copy. Same count means nothing new was added.
+        if (txCount > 0 && txCount !== userData.legacyTxSeen) {
+            const snap = await getDocs(legacyTx);
+            const missing = snap.docs.filter(d => !mainTxIds.has(d.id));
+            for (let i = 0; i < missing.length; i += 450) {
+                const batch = writeBatch(db);
+                missing.slice(i, i + 450).forEach(d => batch.set(doc(txCol(uid, MAIN_LEDGER_ID), d.id), d.data()));
+                await batch.commit();
+            }
+            copied.txDocs = missing.map(d => ({ id: d.id, ...d.data() }));
+            await updateDoc(userDocRef, { legacyTxSeen: txCount });
+            console.log(`[API] Copied ${missing.length} legacy transactions into main ledger`);
+        }
+
+        if (projCount > 0) {
+            const snap = await getDocs(legacyProj);
+            const missing = snap.docs.filter(d => !mainProjectIds.has(d.id));
+            if (missing.length) {
+                const batch = writeBatch(db);
+                missing.forEach(d => batch.set(doc(projectCol(uid, MAIN_LEDGER_ID), d.id), d.data()));
+                await batch.commit();
+            }
+            copied.projDocs = missing.map(d => ({ id: d.id, ...d.data() }));
+        }
+
+        // Oldest layout: projects stored as an array on the user doc
+        const legacyArray = userData.projects || [];
+        if (legacyArray.length > 0) {
+            const batch = writeBatch(db);
+            const newlyCopied = [];
+            legacyArray.forEach(p => {
+                if (p && p.id && !mainProjectIds.has(p.id) && !copied.projDocs.some(x => x.id === p.id)) {
+                    batch.set(doc(projectCol(uid, MAIN_LEDGER_ID), p.id), { ...p, collaborators: p.collaborators || [] });
+                    newlyCopied.push({ ...p, id: p.id });
+                }
+            });
+            batch.update(userDocRef, { projects: deleteField() });
+            await batch.commit();
+            copied.projDocs.push(...newlyCopied);
+        }
+
+        return copied;
+    },
+
+    async createLedger(name) {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        const uid = user.uid;
+        const clean = cleanLedgerName(name);
+
+        const existing = await getDocs(collection(db, 'users', uid, 'ledgers'));
+        if (existing.docs.some(d => d.data().name === clean)) throw new Error('已有同名帳本');
+
+        const ledgerId = 'l_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        await setDoc(ledgerRef(uid, ledgerId), { name: clean, createdAt: serverTimestamp() });
+        await this.setActiveLedger(ledgerId);
+        return ledgerId;
+    },
+
+    async renameLedger(ledgerId, name) {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        const uid = user.uid;
+        const clean = cleanLedgerName(name);
+
+        const existing = await getDocs(collection(db, 'users', uid, 'ledgers'));
+        if (existing.docs.some(d => d.id !== ledgerId && d.data().name === clean)) throw new Error('已有同名帳本');
+        await updateDoc(ledgerRef(uid, ledgerId), { name: clean });
+        return true;
+    },
+
+    async setActiveLedger(ledgerId) {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        await updateDoc(doc(db, 'users', user.uid), { activeLedgerId: ledgerId });
+        activeLedgerId = ledgerId;
+        return true;
+    },
+
+    // Only an empty, non-active ledger can be deleted; the main ledger is permanent.
+    async deleteLedger(ledgerId) {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        const uid = user.uid;
+        if (ledgerId === MAIN_LEDGER_ID) throw new Error('最初的帳本不能刪除');
+        if (ledgerId === activeLedgerId) throw new Error('使用中的帳本不能刪除，請先切換到其他帳本');
+
+        const [txCount, projCount] = await Promise.all([
+            getDocs(getCountFromServer(txCol(uid, ledgerId))),
+            getDocs(getCountFromServer(projectCol(uid, ledgerId)))
+        ]);
+        if (txCount.data().count > 0 || projCount.data().count > 0) {
+            throw new Error('此帳本尚有紀錄或旅行計畫，無法刪除');
+        }
+        await deleteDoc(ledgerRef(uid, ledgerId));
+        return true;
+    },
+
+    async _getLedgerIds(uid) {
+        const snap = await getDocs(collection(db, 'users', uid, 'ledgers'));
+        return snap.docs.map(d => d.id);
+    },
+
     // Auth wrappers
     async login() {
         try {
@@ -173,24 +320,9 @@ export const API = {
         const uid = user.uid;
 
         try {
-            // 1. Fetch Config & Metadata (Stored in user's root document or subcollection?)
-            // Plan: users/{uid} stores config, categories, paymentMethods as fields or subcollections.
-            // Let's store compact metadata in the user doc itself for fewer reads.
-            // users/{uid} => { config: {...}, categories: [...], paymentMethods: [...] }
-
-            // 2. Fetch Transactions (Subcollection)
-            // users/{uid}/transactions
-
+            // 1. User doc (config, categories, ... shared by all ledgers). Lazy init on first login.
             const userDocRef = doc(db, 'users', uid);
-            // Initialize User Doc if not exists (First login)
-            // NOTE: We do a lazy init here.
-
-            // Parallel Fetch
-            const [userSnapshot, txSnapshot, projSnapshot] = await Promise.all([
-                getDoc(userDocRef),
-                getDocs(query(collection(db, 'users', uid, 'transactions'), orderBy('spendDate', 'desc'))),
-                getDocs(collection(db, 'users', uid, 'projects'))
-            ]);
+            const userSnapshot = await getDoc(userDocRef);
 
             let userData = userSnapshot.exists() ? userSnapshot.data() : null;
 
@@ -209,26 +341,41 @@ export const API = {
                 await setDoc(userDocRef, userData);
             }
 
-            // Migration: Move projects from array in user doc to subcollection
-            let userProjects = (projSnapshot.docs || []).map(d => ({ ...d.data(), id: d.id }));
+            // 2. Ledgers: make sure the main ledger exists, resolve the active one
+            const ledgers = await this._ensureLedgers(uid);
+            activeLedgerId = ledgers.some(l => l.id === userData.activeLedgerId) ? userData.activeLedgerId : MAIN_LEDGER_ID;
 
-            if (userData && userData.projects && userData.projects.length > 0) {
-                console.log("[API] Migrating projects from array to subcollection...");
-                const batch = writeBatch(db);
-                userData.projects.forEach(p => {
-                    const projectRef = doc(db, 'users', uid, 'projects', p.id);
-                    batch.set(projectRef, { ...p, collaborators: p.collaborators || [] });
-                    userProjects.push({ ...p, id: p.id });
-                });
-                // Remove from array after migration
-                batch.update(userDocRef, { projects: deleteField() });
-                await batch.commit();
-            }
+            // 3. Transactions & projects of the active ledger
+            const [txSnapshot, projSnapshot] = await Promise.all([
+                getDocs(query(txCol(uid, activeLedgerId), orderBy('spendDate', 'desc'))),
+                getDocs(projectCol(uid, activeLedgerId))
+            ]);
 
-            const transactions = txSnapshot.docs.map(doc => ({
+            let transactions = txSnapshot.docs.map(doc => ({
                 id: doc.id,
                 ...doc.data()
             }));
+            let userProjects = projSnapshot.docs.map(d => ({ ...d.data(), id: d.id }));
+
+            // 4. Bring records written before ledgers existed into the main ledger (best effort)
+            try {
+                let mainTxIds = new Set(transactions.map(t => t.id));
+                let mainProjectIds = new Set(userProjects.map(p => p.id));
+                if (activeLedgerId !== MAIN_LEDGER_ID) {
+                    const [mainTx, mainProj] = await Promise.all([getDocs(txCol(uid, MAIN_LEDGER_ID)), getDocs(projectCol(uid, MAIN_LEDGER_ID))]);
+                    mainTxIds = new Set(mainTx.docs.map(d => d.id));
+                    mainProjectIds = new Set(mainProj.docs.map(d => d.id));
+                }
+                const copied = await this._backfillLegacy(uid, userData, userDocRef, mainTxIds, mainProjectIds);
+                if (activeLedgerId === MAIN_LEDGER_ID) {
+                    if (copied.txDocs.length) {
+                        transactions = [...transactions, ...copied.txDocs].sort((a, b) => (a.spendDate < b.spendDate ? 1 : -1));
+                    }
+                    userProjects = [...userProjects, ...copied.projDocs];
+                }
+            } catch (e) {
+                console.warn("[API] Legacy backfill skipped:", e);
+            }
 
             return {
                 categories: userData.categories || DEFAULTS.categories,
@@ -237,6 +384,8 @@ export const API = {
                 projects: userProjects,
                 config: userData.config || {},
                 transactions: transactions,
+                ledgers: ledgers,
+                activeLedgerId: activeLedgerId,
                 stats: {} // Calc on frontend now
             };
 
@@ -291,53 +440,57 @@ export const API = {
             // the user's transactions and filter. In a real large-scale app, we'd use a different schema.
             // But for this app's scale, fetching the user's transactions is acceptable.
 
-            const transactionsSnap = await getDocs(collection(userRef, 'transactions'));
-            const batch = writeBatch(db);
+            // A friend is shared by all ledgers, so every ledger's records are checked
             let count = 0;
 
-            transactionsSnap.docs.forEach(doc => {
-                const t = doc.data();
-                let needsUpdate = false;
-                const updateData = {};
+            for (const ledgerId of await this._getLedgerIds(uid)) {
+                const transactionsSnap = await getDocs(txCol(uid, ledgerId));
+                const batch = writeBatch(db);
+                let renamed = 0;
 
-                // Check Payer
-                if (t.payer === oldName) {
-                    updateData.payer = newName;
-                    needsUpdate = true;
-                }
+                transactionsSnap.docs.forEach(doc => {
+                    const t = doc.data();
+                    let needsUpdate = false;
+                    const updateData = {};
 
-                // Check FriendName (could be "Bob, 我")
-                if (t.friendName) {
-                    if (t.friendName === oldName) {
-                        updateData.friendName = newName;
+                    // Check Payer
+                    if (t.payer === oldName) {
+                        updateData.payer = newName;
                         needsUpdate = true;
-                    } else if (t.friendName.includes(oldName)) {
-                        // Word-boundary check to avoid partial replacements
-                        const regex = new RegExp('\\b' + oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g');
-                        if (regex.test(t.friendName)) {
-                            updateData.friendName = t.friendName.replace(regex, newName);
+                    }
+
+                    // Check FriendName (could be "Bob, 我")
+                    if (t.friendName) {
+                        if (t.friendName === oldName) {
+                            updateData.friendName = newName;
                             needsUpdate = true;
+                        } else if (t.friendName.includes(oldName)) {
+                            // Word-boundary check to avoid partial replacements
+                            const regex = new RegExp('\\b' + oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g');
+                            if (regex.test(t.friendName)) {
+                                updateData.friendName = t.friendName.replace(regex, newName);
+                                needsUpdate = true;
+                            }
                         }
                     }
-                }
 
-                if (needsUpdate) {
-                    batch.update(doc.ref, updateData);
-                    count++;
-                }
-            });
+                    if (needsUpdate) {
+                        batch.update(doc.ref, updateData);
+                        renamed++;
+                    }
+                });
 
-            if (count > 0) {
-                await batch.commit();
-                console.log(`[API] Renamed ${count} transaction references`);
+                if (renamed > 0) await batch.commit();
+                count += renamed;
             }
+            if (count > 0) console.log(`[API] Renamed ${count} transaction references`);
             return true;
         }
 
         if (payload.action === 'updateProject') {
             const { action, ...cleanPayload } = payload;
             const projectId = payload.id || ("proj_" + Date.now());
-            const projectRef = doc(db, 'users', uid, 'projects', projectId);
+            const projectRef = doc(db, 'users', uid, 'ledgers', activeLedgerId, 'projects', projectId);
 
             // Fetch current project to merge
             const snap = await getDoc(projectRef);
@@ -357,7 +510,7 @@ export const API = {
 
         if (payload.action === 'delete') {
             if (!payload.id) throw new Error("Missing ID for deletion");
-            await deleteDoc(doc(db, 'users', uid, 'transactions', payload.id));
+            await deleteDoc(doc(txCol(uid, activeLedgerId), payload.id));
             return true;
         }
 
@@ -367,13 +520,13 @@ export const API = {
         const { action, row, token, ...dataToSave } = payload;
 
         if (action === 'edit' && payload.id) {
-            await setDoc(doc(db, 'users', uid, 'transactions', payload.id), dataToSave, { merge: true });
+            await setDoc(doc(txCol(uid, activeLedgerId), payload.id), dataToSave, { merge: true });
         } else {
             // New
             // For 'add', generate new doc.
             // If payload has an ID (client generated), use it? Or let Firestore gen?
             // App generates 'tx_{timestamp}'. We can use that as Doc ID.
-            const newRef = payload.id ? doc(db, 'users', uid, 'transactions', payload.id) : collection(db, 'users', uid, 'transactions');
+            const newRef = payload.id ? doc(txCol(uid, activeLedgerId), payload.id) : txCol(uid, activeLedgerId);
             if (payload.id) {
                 await setDoc(newRef, dataToSave);
             } else {
@@ -416,7 +569,7 @@ export const API = {
             const batch = writeBatch(db);
             const chunk = ids.slice(i, i + chunkSize);
             chunk.forEach(id => {
-                const ref = doc(db, 'users', uid, 'transactions', id);
+                const ref = doc(txCol(uid, activeLedgerId), id);
                 batch.delete(ref);
             });
             await batch.commit();
@@ -464,6 +617,7 @@ export const API = {
         const linkData = {
             id: linkId,
             createdAt: new Date().toISOString(),
+            ledgerId: activeLedgerId, // A link always exposes the ledger that was active when it was created
             ...config
         };
 
@@ -551,8 +705,8 @@ export const API = {
         const uid = userDoc.id;
         const userData = userDoc.data();
 
-        // 3. Fetch Transactions
-        let qTx = query(collection(db, 'users', uid, 'transactions'), orderBy('spendDate', 'desc'));
+        // 3. Fetch Transactions (links created before ledgers point to the main ledger)
+        let qTx = query(txCol(uid, linkConfig.ledgerId || MAIN_LEDGER_ID), orderBy('spendDate', 'desc'));
         const txSnapshot = await getDocs(qTx);
         let transactions = txSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 
@@ -632,8 +786,22 @@ export const API = {
 
         const uid = user.uid;
 
-        // Delete 'transactions' Subcollection with chunked batching
-        await this._deleteCollectionChunked(collection(db, 'users', uid, 'transactions'));
+        // Delete records in every ledger, plus the pre-ledger paths
+        for (const colRef of await this._allRecordCollections(uid)) {
+            await this._deleteCollectionChunked(colRef);
+        }
+    },
+
+    // Transaction & project collections that hold a user's records
+    async _allRecordCollections(uid) {
+        const cols = [
+            collection(db, 'users', uid, 'transactions'),
+            collection(db, 'users', uid, 'projects')
+        ];
+        for (const ledgerId of await this._getLedgerIds(uid)) {
+            cols.push(txCol(uid, ledgerId), projectCol(uid, ledgerId));
+        }
+        return cols;
     },
 
     // Helper: Chunked Deletion to handle batch limits (500)
@@ -667,12 +835,25 @@ export const API = {
             if (data.categories) updates.categories = data.categories;
             if (data.paymentMethods) updates.paymentMethods = data.paymentMethods;
             if (data.friends) updates.friends = data.friends;
-            if (data.projects) updates.projects = data.projects;
             if (data.config) updates.config = data.config;
 
             if (Object.keys(updates).length > 0) {
                 if (onProgress) onProgress("正在更新設定與類別...");
                 await setDoc(userRef, updates, { merge: true });
+            }
+
+            // 1b. Projects belong to the active ledger
+            if (data.projects && data.projects.length > 0) {
+                const projects = data.projects;
+                for (let i = 0; i < projects.length; i += 450) {
+                    const batch = writeBatch(db);
+                    projects.slice(i, i + 450).forEach(p => {
+                        const projectId = p.id || `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                        const { id, ...projectData } = p;
+                        batch.set(doc(projectCol(uid, activeLedgerId), projectId), projectData);
+                    });
+                    await batch.commit();
+                }
             }
 
             // 2. Import Transactions (Batch Write)
@@ -698,7 +879,7 @@ export const API = {
                         // If checking for duplicates? "Restore" usually implies we trust the backup ID.
                         // If ID exists, setDoc matches overwrite.
                         const txId = tx.id || `tx_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
-                        const txRef = doc(db, 'users', uid, 'transactions', txId);
+                        const txRef = doc(txCol(uid, activeLedgerId), txId);
 
                         // Clean data
                         const { id, ...txData } = tx;
@@ -723,13 +904,13 @@ export const API = {
 
         const uid = user.uid;
 
-        // 1. Delete Subcollections with chunked batching
-        // Only target actual subcollections. Fields (projects, categories, friends) are deleted with user doc.
-        const collections = ['transactions', 'shared_links'];
+        // 1. Delete records in every ledger and the pre-ledger paths, then shared links and the ledgers themselves
+        const collections = [...(await this._allRecordCollections(uid)), collection(db, 'users', uid, 'shared_links')];
 
-        for (const colName of collections) {
-            await this._deleteCollectionChunked(collection(db, 'users', uid, colName));
+        for (const colRef of collections) {
+            await this._deleteCollectionChunked(colRef);
         }
+        await this._deleteCollectionChunked(collection(db, 'users', uid, 'ledgers'));
 
         // 2. Delete User Doc
         const userRef = doc(db, 'users', uid);

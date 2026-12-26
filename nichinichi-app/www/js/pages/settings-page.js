@@ -199,6 +199,50 @@ export const SettingsPage = {
                       </div>
                   </div>
 
+                  <!-- 帳本 (Ledgers): records and projects are kept per ledger -->
+                  <div class="bg-bg-subtle p-4 rounded-xl space-y-3">
+                      <div class="flex items-center justify-between px-1">
+                          <div class="flex items-center space-x-2">
+                              <span class="material-symbols-rounded text-base text-txt-secondary">menu_book</span>
+                              <span class="text-xs text-txt-primary font-medium">帳本</span>
+                          </div>
+                          <button @click="isAddingLedger = !isAddingLedger; editingLedgerId = null" class="active:scale-90 transition-all hover:opacity-100">
+                              <span class="material-symbols-rounded text-sm text-txt-secondary opacity-60">{{ isAddingLedger ? 'remove' : 'add' }}</span>
+                          </button>
+                      </div>
+
+                      <p class="text-[9px] text-txt-secondary px-1 opacity-70">每個帳本各自記錄支出、收入與旅行計畫；新增帳本即從零開始，舊資料保留。</p>
+
+                      <div v-if="isAddingLedger" class="space-y-2">
+                          <input type="text" v-model="newLedgerName" maxlength="20" placeholder="帳本名稱，例如：2026 春季" @keyup.enter="submitNewLedger"
+                              class="w-full bg-white px-3 py-2 rounded-lg text-xs outline-none">
+                          <button @click="submitNewLedger" class="w-full bg-action-primary-bg text-white py-2 rounded-lg text-[10px] tracking-widest uppercase shadow-sm active:scale-95 transition-all">
+                              建立並切換到此帳本
+                          </button>
+                      </div>
+
+                      <div v-for="l in ledgers" :key="l.id" class="flex items-center justify-between p-3 bg-white rounded-xl border border-transparent">
+                          <template v-if="editingLedgerId === l.id">
+                              <input type="text" v-model="ledgerDraft" maxlength="20" @keyup.enter="commitRenameLedger" @keyup.esc="editingLedgerId = null"
+                                  class="flex-grow min-w-0 bg-bg-subtle px-3 py-1.5 rounded-lg text-xs outline-none">
+                              <button @click="commitRenameLedger" class="px-1 active:scale-90 transition-transform"><span class="material-symbols-rounded text-sm text-txt-secondary">check</span></button>
+                              <button @click="editingLedgerId = null" class="px-1 active:scale-90 transition-transform"><span class="material-symbols-rounded text-sm text-txt-secondary opacity-60">close</span></button>
+                          </template>
+                          <template v-else>
+                              <div @click="$emit('switch-ledger', l.id)" class="flex-grow min-w-0 flex items-center justify-between pr-2 cursor-pointer">
+                                  <span class="text-xs font-medium text-txt-primary truncate" :class="{ 'opacity-50': l.id !== activeLedgerId }">{{ l.name }}</span>
+                                  <span v-if="l.id === activeLedgerId" class="bg-[var(--action-primary-bg)] text-white text-[8px] px-2 py-1 rounded-full font-bold tracking-wider uppercase scale-90">使用中</span>
+                              </div>
+                              <button @click="startRenameLedger(l)" class="px-1 active:scale-90 transition-transform">
+                                  <span class="material-symbols-rounded text-sm text-txt-secondary opacity-40">edit</span>
+                              </button>
+                              <button v-if="l.id !== 'main'" @click="confirmDeleteLedger(l)" class="px-1 active:scale-90 transition-transform">
+                                  <span class="material-symbols-rounded text-sm text-txt-secondary opacity-40">delete</span>
+                              </button>
+                          </template>
+                      </div>
+                  </div>
+
                   <!-- 系統環境設定 (併入區塊) -->
                   <div class="bg-bg-subtle p-4 rounded-xl space-y-4">
                       <div class="flex items-center justify-between px-1">
@@ -306,8 +350,8 @@ export const SettingsPage = {
     </section>
 
     `,
-    props: ['config', 'friends', 'projects', 'transactions', 'appMode', 'currentUser', 'categories', 'paymentMethods'],
-    emits: ['update-config', 'update-user-data', 'view-project', 'view-friend', 'login', 'logout', 'clear-guest-data', 'create-project', 'open-icon-edit', 'clear-account-data', 'view-import', 'delete-account', 'manage-shared-links', 'current-tab-change'],
+    props: ['config', 'friends', 'projects', 'transactions', 'appMode', 'currentUser', 'categories', 'paymentMethods', 'ledgers', 'activeLedgerId'],
+    emits: ['update-config', 'update-user-data', 'view-project', 'view-friend', 'login', 'logout', 'clear-guest-data', 'create-project', 'open-icon-edit', 'clear-account-data', 'view-import', 'delete-account', 'manage-shared-links', 'current-tab-change', 'create-ledger', 'switch-ledger', 'rename-ledger', 'delete-ledger'],
     data() {
         return {
             localConfig: { user_name: '', fx_rate: 0.22 },
@@ -322,6 +366,10 @@ export const SettingsPage = {
             isSharedLinkEnabled: false,
             sharedLink: '',
             copied: false,
+            isAddingLedger: false,
+            newLedgerName: '',
+            editingLedgerId: null,
+            ledgerDraft: '',
 
             debouncedTimeout: null,
             exporting: false,
@@ -365,6 +413,28 @@ export const SettingsPage = {
         }
     },
     methods: {
+        submitNewLedger() {
+            const name = this.newLedgerName;
+            this.newLedgerName = '';
+            this.isAddingLedger = false;
+            this.$emit('create-ledger', name);
+        },
+        startRenameLedger(ledger) {
+            this.isAddingLedger = false;
+            this.editingLedgerId = ledger.id;
+            this.ledgerDraft = ledger.name;
+        },
+        commitRenameLedger() {
+            if (!this.editingLedgerId) return;
+            const id = this.editingLedgerId;
+            this.editingLedgerId = null;
+            this.$emit('rename-ledger', id, this.ledgerDraft);
+        },
+        async confirmDeleteLedger(ledger) {
+            if (await this.dialog.confirm(`確定要刪除「${ledger.name}」嗎？只有沒有紀錄的帳本可以刪除。`, { title: '刪除帳本' })) {
+                this.$emit('delete-ledger', ledger.id);
+            }
+        },
         async saveSettings() {
             this.saving = true;
             try {

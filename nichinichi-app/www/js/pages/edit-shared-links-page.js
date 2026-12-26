@@ -23,6 +23,7 @@ export const EditSharedLinksPage = {
                 <input type="text" v-model="form.name" placeholder="例如：Jing 的記帳本" 
                        class="w-full bg-bg-subtle px-4 py-3 rounded-xl text-sm text-txt-primary outline-none placeholder-gray-300 focus:bg-white focus:ring-2 focus:ring-gray-100 transition-all">
                 <p class="text-[9px] text-txt-muted px-1">此名稱將顯示於閱覽模式的標題，取代預設的使用者名稱。</p>
+                <p v-if="isNew" class="text-[9px] text-txt-secondary px-1">分享的帳本：{{ sharedLedgerName }}（連結會固定指向建立當下的帳本）</p>
             </div>
 
             <!-- 2. 分享範圍 (Scope) -->
@@ -106,7 +107,7 @@ export const EditSharedLinksPage = {
         </div>
     </section>
     `,
-    props: ['linkData', 'projects', 'defaultUserName', 'currentUser'],
+    props: ['linkData', 'projects', 'defaultUserName', 'currentUser', 'ledgers', 'activeLedgerName'],
     emits: ['back', 'saved', 'deleted'],
     inject: ['dialog'],
     data() {
@@ -126,6 +127,9 @@ export const EditSharedLinksPage = {
         };
     },
     computed: {
+        sharedLedgerName() {
+            return this.activeLedgerName || '主帳本';
+        },
         fullLink() {
             if (!this.linkId) return '';
             const uidParam = this.currentUser ? `&uid=${this.currentUser.uid}` : '';

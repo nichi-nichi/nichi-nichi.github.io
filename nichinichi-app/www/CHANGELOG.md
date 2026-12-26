@@ -1,4 +1,20 @@
-## [2026-03-06] Calculator, Predictive Input & Word Cloud
+## [2026-12-26] Multi-Ledger (帳本)
+
+### Added
+- **Ledgers**: One Google account can hold several ledgers. Each ledger keeps its own transactions and travel projects, so a new ledger starts from zero while old data stays intact. Categories, payment methods, friends and settings are shared by all ledgers.
+    - Data model: `users/{uid}/ledgers/{ledgerId}` with `transactions` and `projects` subcollections; `users/{uid}.activeLedgerId` records the ledger in use.
+    - Settings → Account → 帳本: list, add (switches to the new ledger), switch, rename, and delete (empty, non-default ledgers only). The header shows the active ledger once there is more than one.
+    - Existing data is copied into the default ledger (`main`, "主帳本") automatically on first load. The copy is non-destructive and re-runs when records are added from an older client.
+    - Share links are pinned to the ledger that was active when the link was created; links created before this change keep showing the main ledger.
+    - "刪除記帳資料" and "註銷帳戶" now cover every ledger, the pre-ledger paths and the `projects` subcollection.
+    - Firestore rules: new `ledgers` block (owner access; viewers can read ledger transactions while a share link is active). The file is now based on the rules live in the Firebase console, which differed from the old copy in the repo.
+
+### Fixed
+- **Edit page delete**: "刪除此筆資料" removed the newest record instead of the one being edited (`form.row` was never set). It now passes the record id.
+- **Import with projects**: importing a backup that contained projects made every later load fail with `deleteField is not defined`. Imported projects are written to the active ledger.
+
+*新增「帳本」：同一 Google 帳號可建立多個帳本，各自的紀錄與旅行計畫分開保存，新帳本從零開始、舊資料保留並可隨時切回。舊資料在首次載入時自動複製進主帳本（只複製不刪除）。同時修正編輯頁刪除刪錯筆、以及匯入含旅行計畫的備份後無法載入的問題。*
+
 
 ### Added
 - **Word Cloud 5-Level Visual Hierarchy**:

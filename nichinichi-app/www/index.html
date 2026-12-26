@@ -193,7 +193,7 @@
         </div>
 
         <app-header :app-mode="appMode" :sync-status="syncStatus" :current-tab="currentTab"
-            :history-filter="historyFilter" :show-currency-switcher="true" @retry-sync="retrySync"
+            :history-filter="historyFilter" :show-currency-switcher="true" :ledger-label="ledgerLabel" @retry-sync="retrySync"
             @clear-filter="historyFilter = { mode: 'all', categoryId: null, friendName: null, currency: null }">
         </app-header>
 
@@ -237,6 +237,9 @@
                 @clear-account-data="handleClearAccountData" @view-import="currentTab = 'import'"
                 @delete-account="handleDeleteAccount" @update:dirty="isSettingsDirty = $event"
                 @manage-shared-links="currentTab = 'shared-links'"
+                :ledgers="ledgers" :active-ledger-id="activeLedgerId" @create-ledger="handleCreateLedger"
+                @switch-ledger="handleSwitchLedger" @rename-ledger="handleRenameLedger"
+                @delete-ledger="handleDeleteLedger"
                 @current-tab-change="currentTab = $event"></settings-page>
 
             <!-- Icon Edit Page -->
@@ -265,13 +268,14 @@
                 @open-icon-edit="handleOpenIconEdit" @update-user-data="handleUpdateUserData"></custom-list-page>
 
             <!-- Shared Links Pages -->
-            <shared-links-page v-if="currentTab === 'shared-links'" :current-user="currentUser"
+            <shared-links-page v-if="currentTab === 'shared-links'" :current-user="currentUser" :ledgers="ledgers"
                 @back="currentTab = 'settings'"
                 @create-link="() => { editingLink = null; currentTab = 'edit-shared-links'; }"
                 @edit-link="(link) => { editingLink = link; currentTab = 'edit-shared-links'; }"></shared-links-page>
 
             <edit-shared-links-page v-if="currentTab === 'edit-shared-links'" :link-data="editingLink"
                 :projects="projects" :default-user-name="systemConfig.user_name" :current-user="currentUser"
+                :active-ledger-name="ledgerLabel || (ledgers.find(l => l.id === activeLedgerId) || {}).name"
                 @back="currentTab = 'shared-links'" @saved="currentTab = 'shared-links'"
                 @deleted="currentTab = 'shared-links'"></edit-shared-links-page>
         </main>

@@ -68,6 +68,9 @@ createApp({
         const paymentMethods = ref([]);
         const projects = ref([]);
         const transactions = ref([]);
+        // Ledgers (ADMIN only): the active ledger decides what transactions/projects hold
+        const ledgers = ref([]);
+        const activeLedgerId = ref(null);
         const fxRate = ref(CONFIG.TWD_FIXED_RATE);
 
         // Widget Sync Watcher
@@ -205,6 +208,13 @@ createApp({
             return 'GUEST';
         });
 
+        // Shown in the header once there is more than one ledger to tell apart
+        const ledgerLabel = computed(() => {
+            if (appMode.value !== 'ADMIN' || ledgers.value.length < 2) return '';
+            const active = ledgers.value.find(l => l.id === activeLedgerId.value);
+            return active ? active.name : '';
+        });
+
         const filteredTransactions = computed(() => {
             let list = transactions.value;
             const filter = historyFilter.value;
@@ -303,13 +313,22 @@ createApp({
 
         const loadData = async (isSilent = false) => {
             // --- Cache-First Rendering ---
-            const cacheKey = appMode.value === 'ADMIN' ? `cache_data_${currentUser.value?.uid}` : 'guest_data';
-            const cached = localStorage.getItem(cacheKey);
+            // Cache is per ledger; the local hint tells which ledger was last used on this device
+            const uid = currentUser.value?.uid;
+            const hintedLedgerId = (uid && localStorage.getItem(`active_ledger_${uid}`)) || 'main';
+            const cacheKey = appMode.value === 'ADMIN' ? `cache_data_${uid}_${hintedLedgerId}` : 'guest_data';
+            // cache_data_{uid} is the pre-ledger cache, which belongs to the main ledger
+            const cached = localStorage.getItem(cacheKey) ||
+                (appMode.value === 'ADMIN' && hintedLedgerId === 'main' ? localStorage.getItem(`cache_data_${uid}`) : null);
 
             if (cached && !isSilent && transactions.value.length === 0) {
                 try {
                     const data = JSON.parse(cached);
                     if (data.transactions) {
+                        if (appMode.value === 'ADMIN') {
+                            ledgers.value = JSON.parse(localStorage.getItem(`cache_ledgers_${uid}`) || '[]');
+                            activeLedgerId.value = ledgers.value.some(l => l.id === hintedLedgerId) ? hintedLedgerId : null;
+                        }
                         transactions.value = data.transactions;
                         if (data.categories) categories.value = data.categories;
                         if (data.paymentMethods) paymentMethods.value = data.paymentMethods;
@@ -420,6 +439,13 @@ createApp({
                     data = await API.fetchInitialData();
                 }
 
+                if (appMode.value === 'ADMIN') {
+                    ledgers.value = data.ledgers || [];
+                    activeLedgerId.value = data.activeLedgerId || null;
+                    localStorage.setItem(`active_ledger_${currentUser.value.uid}`, activeLedgerId.value || 'main');
+                    localStorage.setItem(`cache_ledgers_${currentUser.value.uid}`, JSON.stringify(ledgers.value));
+                }
+
                 categories.value = data.categories || [];
 
                 let friendsNeedUpdate = false;
@@ -479,7 +505,8 @@ createApp({
 
                 // --- Update Persistent Cache for Admin ---
                 if (appMode.value === 'ADMIN') {
-                    localStorage.setItem(cacheKey, JSON.stringify({
+                    // Key by the ledger the server actually returned, which may differ from the hint
+                    localStorage.setItem(`cache_data_${currentUser.value.uid}_${data.activeLedgerId || 'main'}`, JSON.stringify({
                         transactions: transactions.value,
                         categories: categories.value,
                         paymentMethods: paymentMethods.value,
@@ -520,6 +547,65 @@ createApp({
                         dialog.alert("合併訪客資料失敗，請手動匯入", "error");
                     }
                 }
+            }
+        };
+
+        // --- Ledgers ---
+        const activateLedger = async (ledgerId) => {
+            activeLedgerId.value = ledgerId;
+            localStorage.setItem(`active_ledger_${currentUser.value.uid}`, ledgerId);
+            transactions.value = [];
+            projects.value = [];
+            editForm.value = null;
+            await API.setActiveLedger(ledgerId);
+            currentTab.value = 'overview';
+            await loadData();
+        };
+
+        const handleSwitchLedger = async (ledgerId) => {
+            if (appMode.value !== 'ADMIN' || !ledgerId || ledgerId === activeLedgerId.value) return;
+            try {
+                await activateLedger(ledgerId);
+            } catch (e) {
+                console.error("Switch Ledger Error", e);
+                dialog.alert("切換帳本失敗: " + e.message);
+            }
+        };
+
+        // Creating a ledger switches to it: that is the "start from zero" moment
+        const handleCreateLedger = async (name) => {
+            if (appMode.value !== 'ADMIN') return false;
+            try {
+                await activateLedger(await API.createLedger(name));
+                return true;
+            } catch (e) {
+                console.error("Create Ledger Error", e);
+                dialog.alert(e.message || "建立帳本失敗");
+                return false;
+            }
+        };
+
+        const handleRenameLedger = async (ledgerId, name) => {
+            if (appMode.value !== 'ADMIN') return false;
+            try {
+                await API.renameLedger(ledgerId, name);
+                await loadData(true);
+                return true;
+            } catch (e) {
+                console.error("Rename Ledger Error", e);
+                dialog.alert(e.message || "重新命名失敗");
+                return false;
+            }
+        };
+
+        const handleDeleteLedger = async (ledgerId) => {
+            if (appMode.value !== 'ADMIN') return;
+            try {
+                await API.deleteLedger(ledgerId);
+                await loadData(true);
+            } catch (e) {
+                console.error("Delete Ledger Error", e);
+                dialog.alert(e.message || "刪除帳本失敗");
             }
         };
 
@@ -908,6 +994,8 @@ createApp({
             },
 
             handleSubmit, handleDelete, handleDeleteMultiple, handleEditItem,
+            ledgers, activeLedgerId, ledgerLabel,
+            handleSwitchLedger, handleCreateLedger, handleRenameLedger, handleDeleteLedger,
             formatNumber: (n) => new Intl.NumberFormat().format(Math.round(n || 0)),
             getTabIcon,
             toggleCurrency: () => {

@@ -1,5 +1,5 @@
 export const AppHeader = {
-    props: ['appMode', 'syncStatus', 'currentTab', 'historyFilter', 'showCurrencySwitcher'],
+    props: ['appMode', 'syncStatus', 'currentTab', 'historyFilter', 'showCurrencySwitcher', 'ledgerLabel'],
     setup() {
         const baseCurrency = window.Vue.inject('baseCurrency');
         const toggleBaseCurrency = window.Vue.inject('toggleBaseCurrency');
@@ -14,6 +14,9 @@ export const AppHeader = {
         </div>
         
         <div class="flex items-center space-x-2">
+            <!-- Active Ledger (only when there is more than one) -->
+            <div v-if="ledgerLabel" class="max-w-[38vw] truncate bg-bg-subtle text-txt-secondary px-3 py-1.5 rounded-full text-[9px] font-medium tracking-wider">{{ ledgerLabel }}</div>
+
             <!-- Sync Status Indicator -->
             <div v-if="syncStatus === 'syncing'" class="flex items-center space-x-1 bg-bg-subtle px-3 py-1.5 rounded-full animate-pulse">
                 <span class="material-symbols-rounded text-[10px] text-action-primary-bg animate-spin">sync</span>

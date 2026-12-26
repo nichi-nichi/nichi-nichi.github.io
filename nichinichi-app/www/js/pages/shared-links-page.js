@@ -46,7 +46,7 @@ export const SharedLinksPage = {
         </div>
     </section>
     `,
-    props: ['currentUser'],
+    props: ['currentUser', 'ledgers'],
     emits: ['back', 'edit-link', 'create-link'],
     data() {
         return {
@@ -71,6 +71,10 @@ export const SharedLinksPage = {
         },
         getSettingsString(link) {
             const parts = [];
+
+            // Ledger (links created before ledgers exist point to the main ledger)
+            const ledger = (this.ledgers || []).find(l => l.id === (link.ledgerId || 'main'));
+            if (ledger) parts.push('帳本：' + ledger.name);
 
             // Scope
             if (link.scope === 'all') parts.push('全部紀錄');
