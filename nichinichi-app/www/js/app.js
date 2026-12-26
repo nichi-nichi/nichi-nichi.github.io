@@ -594,7 +594,7 @@ createApp({
             try {
                 const r = await API.importLegacyData();
                 await loadData(true);
-                dialog.alert(`已將舊資料複製到主帳本：紀錄 ${r.tx} 筆、旅行計畫 ${r.projects} 個。主帳本現有 ${r.txTotal} 筆紀錄。`, "success");
+                dialog.alert(`主帳本現有 ${r.txTotal} 筆紀錄。\n這次新複製的舊資料：紀錄 ${r.tx} 筆、旅行計畫 ${r.projects} 個。\n（0 代表先前已經複製過，沒有遺漏。）`, "success");
             } catch (e) {
                 console.error("Import Legacy Error", e);
                 dialog.alert("匯入舊資料失敗: " + (e.message || e));
