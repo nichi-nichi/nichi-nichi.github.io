@@ -166,6 +166,10 @@ export const SettingsPage = {
 
                       <p class="text-[9px] text-txt-secondary px-1 opacity-70">每個帳本各自記錄支出、收入與旅行計畫；新增帳本即從零開始，舊資料保留。</p>
 
+                      <button v-if="ledgers && ledgers.length" @click="$emit('import-legacy')" class="w-full py-2 text-[10px] text-txt-muted tracking-widest uppercase hover:text-txt-secondary transition-colors">
+                          匯入舊資料到主帳本
+                      </button>
+
                       <div v-if="isAddingLedger" class="space-y-2">
                           <input type="text" v-model="newLedgerName" maxlength="20" placeholder="帳本名稱，例如：2026 春季" @keyup.enter="submitNewLedger"
                               class="w-full bg-white px-3 py-2 rounded-lg text-xs outline-none">
@@ -351,7 +355,7 @@ export const SettingsPage = {
 
     `,
     props: ['config', 'friends', 'projects', 'transactions', 'appMode', 'currentUser', 'categories', 'paymentMethods', 'ledgers', 'activeLedgerId'],
-    emits: ['update-config', 'update-user-data', 'view-project', 'view-friend', 'login', 'logout', 'clear-guest-data', 'create-project', 'open-icon-edit', 'clear-account-data', 'view-import', 'delete-account', 'manage-shared-links', 'current-tab-change', 'create-ledger', 'switch-ledger', 'rename-ledger', 'delete-ledger'],
+    emits: ['update-config', 'update-user-data', 'view-project', 'view-friend', 'login', 'logout', 'clear-guest-data', 'create-project', 'open-icon-edit', 'clear-account-data', 'view-import', 'delete-account', 'manage-shared-links', 'current-tab-change', 'create-ledger', 'switch-ledger', 'rename-ledger', 'delete-ledger', 'import-legacy'],
     data() {
         return {
             localConfig: { user_name: '', fx_rate: 0.22 },

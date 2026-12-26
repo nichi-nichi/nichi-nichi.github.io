@@ -444,6 +444,9 @@ createApp({
                     activeLedgerId.value = data.activeLedgerId || null;
                     localStorage.setItem(`active_ledger_${currentUser.value.uid}`, activeLedgerId.value || 'main');
                     localStorage.setItem(`cache_ledgers_${currentUser.value.uid}`, JSON.stringify(ledgers.value));
+                    if (data.backfillError && !isSilent) {
+                        dialog.alert("舊資料搬移未完成：" + data.backfillError + "\n可到 設定 → 帳本 按「匯入舊資料」重試。", "error");
+                    }
                 }
 
                 categories.value = data.categories || [];
@@ -582,6 +585,21 @@ createApp({
                 console.error("Create Ledger Error", e);
                 dialog.alert(e.message || "建立帳本失敗");
                 return false;
+            }
+        };
+
+        const handleImportLegacy = async () => {
+            if (appMode.value !== 'ADMIN') return;
+            syncStatus.value = 'syncing';
+            try {
+                const r = await API.importLegacyData();
+                await loadData(true);
+                dialog.alert(`已將舊資料複製到主帳本：紀錄 ${r.tx} 筆、旅行計畫 ${r.projects} 個。主帳本現有 ${r.txTotal} 筆紀錄。`, "success");
+            } catch (e) {
+                console.error("Import Legacy Error", e);
+                dialog.alert("匯入舊資料失敗: " + (e.message || e));
+            } finally {
+                syncStatus.value = 'idle';
             }
         };
 
@@ -995,7 +1013,7 @@ createApp({
 
             handleSubmit, handleDelete, handleDeleteMultiple, handleEditItem,
             ledgers, activeLedgerId, ledgerLabel,
-            handleSwitchLedger, handleCreateLedger, handleRenameLedger, handleDeleteLedger,
+            handleSwitchLedger, handleCreateLedger, handleRenameLedger, handleDeleteLedger, handleImportLegacy,
             formatNumber: (n) => new Intl.NumberFormat().format(Math.round(n || 0)),
             getTabIcon,
             toggleCurrency: () => {

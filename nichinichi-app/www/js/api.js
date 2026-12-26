@@ -79,20 +79,20 @@ export const API = {
     // Copy records written before ledgers existed (users/{uid}/transactions, users/{uid}/projects)
     // into the main ledger. Copy only, never delete: older clients may still write to the legacy paths,
     // so this is safe to re-run. Only docs missing from the main ledger are copied.
-    async _backfillLegacy(uid, userData, userDocRef, mainTxIds, mainProjectIds) {
+    async _backfillLegacy(uid, userData, userDocRef, mainTxIds, mainProjectIds, force = false) {
         const copied = { txDocs: [], projDocs: [] };
         const legacyTx = collection(db, 'users', uid, 'transactions');
         const legacyProj = collection(db, 'users', uid, 'projects');
 
         const [txCountSnap, projCountSnap] = await Promise.all([
-            getDocs(getCountFromServer(legacyTx)),
-            getDocs(getCountFromServer(legacyProj))
+            getCountFromServer(legacyTx),
+            getCountFromServer(legacyProj)
         ]);
         const txCount = readCount(txCountSnap);
         const projCount = readCount(projCountSnap);
 
         // legacyTxSeen: count at the last successful copy. Same count means nothing new was added.
-        if (txCount > 0 && txCount !== userData.legacyTxSeen) {
+        if (txCount > 0 && (force || txCount !== userData.legacyTxSeen)) {
             const snap = await getDocs(legacyTx);
             const missing = snap.docs.filter(d => !mainTxIds.has(d.id));
             for (let i = 0; i < missing.length; i += 450) {
@@ -133,6 +133,25 @@ export const API = {
         }
 
         return copied;
+    },
+
+    // Manual trigger (設定 → 帳本 → 匯入舊資料): re-copies whatever the main ledger is missing
+    // from the pre-ledger paths and reports the outcome instead of failing quietly.
+    async importLegacyData() {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        const uid = user.uid;
+        const userDocRef = doc(db, 'users', uid);
+        await this._ensureLedgers(uid);
+
+        const [userSnap, mainTx, mainProj] = await Promise.all([
+            getDoc(userDocRef),
+            getDocs(txCol(uid, MAIN_LEDGER_ID)),
+            getDocs(projectCol(uid, MAIN_LEDGER_ID))
+        ]);
+        const copied = await this._backfillLegacy(uid, userSnap.data() || {}, userDocRef,
+            new Set(mainTx.docs.map(d => d.id)), new Set(mainProj.docs.map(d => d.id)), true);
+        return { tx: copied.txDocs.length, projects: copied.projDocs.length, txTotal: mainTx.docs.length + copied.txDocs.length };
     },
 
     async createLedger(name) {
@@ -179,8 +198,8 @@ export const API = {
         if (ledgerId === activeLedgerId) throw new Error('使用中的帳本不能刪除，請先切換到其他帳本');
 
         const [txCount, projCount] = await Promise.all([
-            getDocs(getCountFromServer(txCol(uid, ledgerId))),
-            getDocs(getCountFromServer(projectCol(uid, ledgerId)))
+            getCountFromServer(txCol(uid, ledgerId)),
+            getCountFromServer(projectCol(uid, ledgerId))
         ]);
         if (readCount(txCount) > 0 || readCount(projCount) > 0) {
             throw new Error('此帳本尚有紀錄或旅行計畫，無法刪除');
@@ -363,7 +382,9 @@ export const API = {
             }));
             let userProjects = projSnapshot.docs.map(d => ({ ...d.data(), id: d.id }));
 
-            // 4. Bring records written before ledgers existed into the main ledger (best effort)
+            // 4. Bring records written before ledgers existed into the main ledger (best effort;
+            //    the error is reported to the caller so it never fails silently)
+            let backfillError = null;
             try {
                 let mainTxIds = new Set(transactions.map(t => t.id));
                 let mainProjectIds = new Set(userProjects.map(p => p.id));
@@ -380,7 +401,8 @@ export const API = {
                     userProjects = [...userProjects, ...copied.projDocs];
                 }
             } catch (e) {
-                console.warn("[API] Legacy backfill skipped:", e);
+                backfillError = e.message || String(e);
+                console.error("[API] Legacy backfill failed:", e);
             }
 
             return {
@@ -392,6 +414,7 @@ export const API = {
                 transactions: transactions,
                 ledgers: ledgers,
                 activeLedgerId: activeLedgerId,
+                backfillError: backfillError,
                 stats: {} // Calc on frontend now
             };
 
