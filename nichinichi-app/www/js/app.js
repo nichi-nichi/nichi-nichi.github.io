@@ -51,6 +51,9 @@ createApp({
             now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
             return now.toISOString().slice(0, 16);
         };
+        // New entries start in the currency of the last entry added on this device
+        const LAST_CURRENCY_KEY = 'last_currency';
+        const lastUsedCurrency = () => (localStorage.getItem(LAST_CURRENCY_KEY) === 'TWD' ? 'TWD' : 'JPY');
         const generateId = (prefix = 'f') => `${prefix}_${Math.random().toString(36).substr(2, 9)}`;
         const params = new URLSearchParams(window.location.search);
         const currentTab = ref(params.get('tab') || 'add');
@@ -181,7 +184,7 @@ createApp({
         };
 
         const form = ref({
-            type: '支出', currency: 'JPY', amount: '', spendDate: getLocalISOString(),
+            type: '支出', currency: lastUsedCurrency(), amount: '', spendDate: getLocalISOString(),
             categoryId: 'cat_001', name: '', note: '', paymentMethod: '',
             isOneTime: false, isSplit: false, friendName: '', personalShare: 0, payer: '我', isAlreadyPaid: false,
             projectId: '',
@@ -699,6 +702,7 @@ createApp({
                         confirmText: '確認',
                         secondaryText: '看明細'
                     });
+                    localStorage.setItem(LAST_CURRENCY_KEY, dataToSave.currency);
                     resetForm();
                 }
 
@@ -847,7 +851,7 @@ createApp({
         const resetForm = () => {
             const defaultPayer = '我'; // UX: Always default to '我'
             form.value = {
-                type: '支出', currency: 'JPY', amount: '', spendDate: getLocalISOString(),
+                type: '支出', currency: lastUsedCurrency(), amount: '', spendDate: getLocalISOString(),
                 categoryId: 'cat_001', name: '', note: '', paymentMethod: '',
                 isSplit: false, friendName: '', personalShare: 0, payer: defaultPayer, isAlreadyPaid: false,
                 projectId: '',
