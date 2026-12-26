@@ -1,5 +1,8 @@
 ## [2026-12-26] Multi-Ledger (帳本)
 
+### Changed
+- **Friends are per ledger**: each ledger keeps its own friends list (stored on the ledger document). The main ledger inherits the existing list; new ledgers start empty. Renaming or deleting a friend now only touches the active ledger.
+
 ### Added
 - **Ledgers**: One Google account can hold several ledgers. Each ledger keeps its own transactions and travel projects, so a new ledger starts from zero while old data stays intact. Categories, payment methods, friends and settings are shared by all ledgers.
     - Data model: `users/{uid}/ledgers/{ledgerId}` with `transactions` and `projects` subcollections; `users/{uid}.activeLedgerId` records the ledger in use.

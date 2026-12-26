@@ -42,7 +42,8 @@ const getCurrentUser = () => {
 
 // --- Ledgers (帳本) ---
 // Each ledger owns its own transactions and projects under users/{uid}/ledgers/{ledgerId}.
-// Account-level settings (config, categories, paymentMethods, friends) stay on the user doc and are shared.
+// Account-level settings (config, categories, paymentMethods) stay on the user doc and are shared.
+// Friends belong to the ledger document, so each ledger keeps its own list.
 const MAIN_LEDGER_ID = 'main';
 const ledgerRef = (uid, ledgerId) => doc(db, 'users', uid, 'ledgers', ledgerId);
 const txCol = (uid, ledgerId) => collection(db, 'users', uid, 'ledgers', ledgerId, 'transactions');
@@ -371,10 +372,19 @@ export const API = {
             activeLedgerId = ledgers.some(l => l.id === userData.activeLedgerId) ? userData.activeLedgerId : MAIN_LEDGER_ID;
 
             // 3. Transactions & projects of the active ledger
-            const [txSnapshot, projSnapshot] = await Promise.all([
+            const [txSnapshot, projSnapshot, ledgerSnapshot] = await Promise.all([
                 getDocs(query(txCol(uid, activeLedgerId), orderBy('spendDate', 'desc'))),
-                getDocs(projectCol(uid, activeLedgerId))
+                getDocs(projectCol(uid, activeLedgerId)),
+                getDoc(ledgerRef(uid, activeLedgerId))
             ]);
+
+            // Friends live on the ledger. A ledger without the field yet gets an empty list,
+            // except the main ledger, which inherits the list that used to sit on the user doc.
+            let friends = ledgerSnapshot.exists() && Array.isArray(ledgerSnapshot.data().friends) ? ledgerSnapshot.data().friends : null;
+            if (friends === null) {
+                friends = activeLedgerId === MAIN_LEDGER_ID ? (userData.friends || []) : [];
+                await setDoc(ledgerRef(uid, activeLedgerId), { friends }, { merge: true });
+            }
 
             let transactions = txSnapshot.docs.map(doc => ({
                 id: doc.id,
@@ -408,7 +418,7 @@ export const API = {
             return {
                 categories: userData.categories || DEFAULTS.categories,
                 paymentMethods: userData.paymentMethods || DEFAULTS.paymentMethods,
-                friends: userData.friends || [],
+                friends: friends,
                 projects: userProjects,
                 config: userData.config || {},
                 transactions: transactions,
@@ -431,6 +441,7 @@ export const API = {
 
         const uid = user.uid;
         const userRef = doc(db, 'users', uid);
+        const activeLedgerRef = ledgerRef(uid, activeLedgerId);
 
         // Action routing based on 'action' field (Legacy compat) or just check payload structure
         // The app currently sends { action: 'updateConfig', ... } or { ...transaction }
@@ -448,9 +459,9 @@ export const API = {
             const { oldName, newName, id } = payload;
             if (!newName) return false;
 
-            // 1. Update friends list
-            const userSnap = await getDoc(userRef);
-            let friends = userSnap.data().friends || [];
+            // 1. Update the friends list of the active ledger
+            const ledgerSnap = await getDoc(activeLedgerRef);
+            let friends = (ledgerSnap.exists() && ledgerSnap.data().friends) || [];
             const idx = friends.findIndex(f => (id && f.id === id) || (typeof f === 'string' ? f : f.name) === oldName);
 
             if (idx !== -1) {
@@ -460,7 +471,7 @@ export const API = {
                     friends[idx].name = newName;
                     if (id) friends[idx].id = id;
                 }
-                await updateDoc(userRef, { friends });
+                await updateDoc(activeLedgerRef, { friends });
             }
 
             // 2. Robust update transactions
@@ -469,10 +480,10 @@ export const API = {
             // the user's transactions and filter. In a real large-scale app, we'd use a different schema.
             // But for this app's scale, fetching the user's transactions is acceptable.
 
-            // A friend is shared by all ledgers, so every ledger's records are checked
+            // Friends are per ledger, so only the active ledger's records are rewritten
             let count = 0;
 
-            for (const ledgerId of await this._getLedgerIds(uid)) {
+            for (const ledgerId of [activeLedgerId]) {
                 const transactionsSnap = await getDocs(txCol(uid, ledgerId));
                 const batch = writeBatch(db);
                 let renamed = 0;
@@ -577,12 +588,13 @@ export const API = {
         const updates = {};
         if (data.categories) updates.categories = data.categories;
         if (data.paymentMethods) updates.paymentMethods = data.paymentMethods;
-        if (data.friends) updates.friends = data.friends;
+        // Friends are stored on the active ledger
 
         console.log('[DEBUG API] Updates to write to Firestore:', JSON.stringify(updates));
         console.log('[DEBUG API] User UID:', user.uid);
 
         await updateDoc(userRef, updates);
+        if (data.friends) await updateDoc(ledgerRef(user.uid, activeLedgerId), { friends: data.friends });
 
         console.log('[DEBUG API] Firestore updateDoc completed successfully');
         return true;
@@ -609,11 +621,11 @@ export const API = {
     async deleteFriend(friendId) {
         const user = auth.currentUser;
         if (!user) throw new Error("Not logged in");
-        const userRef = doc(db, 'users', user.uid);
-        const userSnap = await getDoc(userRef);
-        if (!userSnap.exists()) return false;
+        const ledgerDocRef = ledgerRef(user.uid, activeLedgerId);
+        const ledgerSnap = await getDoc(ledgerDocRef);
+        if (!ledgerSnap.exists()) return false;
 
-        let friends = userSnap.data().friends || [];
+        let friends = ledgerSnap.data().friends || [];
         const initialLen = friends.length;
         friends = friends.filter(f => {
             const id = typeof f === 'object' ? f.id : f;
@@ -621,7 +633,7 @@ export const API = {
         });
 
         if (friends.length < initialLen) {
-            await updateDoc(userRef, { friends });
+            await updateDoc(ledgerDocRef, { friends });
             return true;
         }
         return false;
@@ -722,7 +734,11 @@ export const API = {
 
             if (!userDoc.exists()) throw new Error("Owner user not found.");
 
-            return this._fetchDataForUser(userDoc, linkConfig);
+            // Friends come from the ledger the link points to
+            const ledgerSnap = await getDoc(ledgerRef(uid, linkConfig.ledgerId || MAIN_LEDGER_ID));
+            const ownerView = { id: userDoc.id, data: () => ({ ...userDoc.data(), friends: ledgerSnap.exists() ? (ledgerSnap.data().friends || []) : [] }) };
+
+            return this._fetchDataForUser(ownerView, linkConfig);
 
         } catch (error) {
             console.error("Fetch Shared Data Error", error);
@@ -863,12 +879,16 @@ export const API = {
             const updates = {};
             if (data.categories) updates.categories = data.categories;
             if (data.paymentMethods) updates.paymentMethods = data.paymentMethods;
-            if (data.friends) updates.friends = data.friends;
             if (data.config) updates.config = data.config;
 
             if (Object.keys(updates).length > 0) {
                 if (onProgress) onProgress("正在更新設定與類別...");
                 await setDoc(userRef, updates, { merge: true });
+            }
+
+            // Friends belong to the active ledger too
+            if (data.friends) {
+                await updateDoc(ledgerRef(uid, activeLedgerId), { friends: data.friends });
             }
 
             // 1b. Projects belong to the active ledger

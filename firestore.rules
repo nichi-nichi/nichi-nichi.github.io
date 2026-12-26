@@ -33,9 +33,11 @@ service cloud.firestore {
       allow list: if (resource.data.get('activeSharedIds', []).size() > 0);
 
       // Ledgers (帳本): each ledger keeps its own transactions and projects.
-      // The ledger document itself is metadata for the owner only.
+      // The ledger document holds its name and friend list: owner only, except that
+      // viewers may read it while a share link is active (friend names are masked in the app).
       match /ledgers/{ledgerId} {
         allow read, write: if request.auth != null && request.auth.uid == userId;
+        allow get: if get(/databases/$(database)/documents/users/$(userId)).data.get('activeSharedIds', []).size() > 0;
 
         match /transactions/{txId} {
           // Owner has full access
