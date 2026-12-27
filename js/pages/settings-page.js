@@ -1,9 +1,11 @@
 import { CONFIG } from '../config.js';
 import { API } from '../api.js';
 import { GoogleSheetsService } from '../services/google-sheets-service.js';
+import { AppSelect } from '../components/app-select.js';
 // IconPicker removed as it's now a standalone page IconEditPage
 
 export const SettingsPage = {
+    components: { 'app-select': AppSelect },
     template: `
     <section class="space-y-4 py-4 animate-in fade-in pb-24">
         <!-- 帳號管理 (GUEST 模式下置頂) -->
@@ -166,13 +168,15 @@ export const SettingsPage = {
 
                       <p class="text-[9px] text-txt-secondary px-1 opacity-70">每個帳本各自記錄支出、收入與旅行計畫；新增帳本即從零開始，舊資料保留。</p>
 
-                      <button v-if="ledgers && ledgers.length" @click="$emit('import-legacy')" class="w-full py-2 text-[10px] text-txt-muted tracking-widest uppercase hover:text-txt-secondary transition-colors">
-                          匯入舊資料到主帳本
-                      </button>
-
-                      <button @click="isMovingRange = !isMovingRange" class="w-full py-2 text-[10px] text-txt-muted tracking-widest uppercase hover:text-txt-secondary transition-colors">
-                          搬移日期區間的紀錄
-                      </button>
+                      <div class="grid grid-cols-2 gap-2">
+                          <button v-if="ledgers && ledgers.length" @click="$emit('import-legacy')" class="w-full py-2 text-[10px] text-txt-muted tracking-widest uppercase hover:text-txt-secondary transition-colors">
+                              匯入舊資料
+                          </button>
+                          <button @click="isMovingRange = !isMovingRange" class="w-full py-2 text-[10px] tracking-widest uppercase transition-colors"
+                              :class="isMovingRange ? 'text-txt-primary' : 'text-txt-muted hover:text-txt-secondary'">
+                              搬移日期區間
+                          </button>
+                      </div>
 
                       <!-- 搬移日期區間：先複製到目標帳本，確認後才刪除來源 -->
                       <div v-if="isMovingRange" class="space-y-2 bg-white p-3 rounded-xl">
