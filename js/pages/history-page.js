@@ -3,7 +3,7 @@ import { SearchBar } from '../components/search-bar.js';
 export const HistoryPage = {
     components: { SearchBar },
     template: `
-    <section class="relative space-y-4 py-4 animate-in fade-in pb-32 min-h-[60dvh] overflow-x-hidden">
+    <section class="relative space-y-4 py-4 animate-in fade-in pb-32 min-h-[60dvh] overflow-x-hidden" @mouseup="handleTouchEnd">
         <!-- 搜尋與篩選列 Component -->
         <search-bar v-model="localFilter" v-show="!isSelectionMode"></search-bar>
 
@@ -18,7 +18,7 @@ export const HistoryPage = {
             </div>
             <div class="flex items-center space-x-1">
                 <button @click="toggleSelectAll" class="text-[10px] text-txt-secondary tracking-widest hover:text-txt-primary transition-colors uppercase px-2">
-                    {{ (selectedIds.length === transactions.length && transactions.length > 0) ? '取消全選' : '全選' }}
+                    {{ allVisibleSelected ? '取消全選' : '全選' }}
                 </button>
                 <template v-if="selectedIds.length > 0">
                     <div class="w-px h-3 bg-bdr-outline"></div>
@@ -37,19 +37,22 @@ export const HistoryPage = {
 
         <div v-else v-for="(group, dateKey) in filteredGroupedTransactions" :key="dateKey" class="space-y-3">
              <div class="py-2 mb-2">
-                 <span class="text-[10px] font-medium text-txt-secondary bg-bg-subtle px-2 py-1 rounded-full ml-4 shadow-sm">{{ formatMonth(group.month) }}</span>
+                 <span @click="handleMonthClick(group.month)" class="text-[10px] font-medium px-2 py-1 rounded-full ml-4 shadow-sm transition-colors"
+                       :class="monthPillClass(group.month)">{{ formatMonth(group.month) }}</span>
              </div>
              
              <div v-for="item in group.items" :key="item.id" 
-                  @click="handleItemClick(item)"
+                  @click="handleItemClick(item, $event)"
                   @touchstart="handleTouchStart(item, $event)"
                   @touchend="handleTouchEnd"
                   @touchmove="handleTouchMove"
                   @mousedown="handleMouseDown(item)"
-                  @mouseup="handleTouchEnd"
-                  @mouseleave="handleTouchEnd"
+                  @mouseenter="handleMouseEnter(item)"
+                  @mouseleave="handleMouseLeave"
+                  @touchcancel="handleTouchEnd"
+                  :data-tx-id="item.id"
                   class="bg-white p-5 rounded-[1.8rem] muji-shadow flex justify-between items-center active:scale-[0.98] transition-all relative overflow-hidden"
-                  :class="{ 'ring-2 ring-gray-100 bg-gray-50/30': isSelected(item.id) }">
+                  :class="{ 'ring-2 ring-gray-100 bg-gray-50/30': isSelected(item.id), 'touch-action-none': isSelectionMode }">
                 
                 <!-- 選取勾選圓圈 -->
                 <div v-if="isSelectionMode" class="mr-3 animate-in fade-in duration-200 shrink-0">
@@ -101,10 +104,22 @@ export const HistoryPage = {
             pressTimer: null,
             startX: 0,
             startY: 0,
-            isEnteringMode: false // 保護 Flag: 防止長按放手時的點擊事件
+            isEnteringMode: false, // 保護 Flag: 防止長按放手時的點擊事件
+            // 按住滑過連續選
+            brushActive: false,
+            brushSelect: true,   // 這次滑動是「選起」還是「取消」
+            lastBrushId: null,
+            startItem: null,
+            justBrushed: false,  // 滑動結束後吃掉緊接的 click
+            scrollDir: 0,
+            scrollRaf: null,
+            lastPoint: { x: 0, y: 0 }
         };
     },
     computed: {
+        allVisibleSelected() {
+            return this.transactions.length > 0 && this.transactions.every(t => this.selectedIds.includes(t.id));
+        },
         filteredGroupedTransactions() {
             const groups = {};
             this.transactions.forEach(t => {
@@ -129,33 +144,64 @@ export const HistoryPage = {
     },
     methods: {
         handleTouchStart(item, e) {
-            if (this.isSelectionMode) return;
             this.startX = e.touches[0].clientX;
             this.startY = e.touches[0].clientY;
+            if (this.isSelectionMode) {
+                // 多選模式：先等手指移動一段距離，才算開始滑選
+                this.startItem = item;
+                return;
+            }
             this.pressTimer = setTimeout(() => {
                 this.enterSelectionMode(item);
             }, 600);
         },
         handleTouchEnd() {
             clearTimeout(this.pressTimer);
+            this.endBrush();
         },
         handleTouchMove(e) {
-            const deltaX = Math.abs(e.touches[0].clientX - this.startX);
-            const deltaY = Math.abs(e.touches[0].clientY - this.startY);
+            const x = e.touches[0].clientX;
+            const y = e.touches[0].clientY;
+            const deltaX = Math.abs(x - this.startX);
+            const deltaY = Math.abs(y - this.startY);
+            if (this.isSelectionMode) {
+                if (!this.brushActive && (deltaX > 10 || deltaY > 10)) {
+                    if (this.startItem) this.startBrush(this.startItem);
+                }
+                if (this.brushActive) this.brushAt(x, y);
+                return;
+            }
             if (deltaX > 10 || deltaY > 10) {
                 clearTimeout(this.pressTimer);
             }
         },
         handleMouseDown(item) {
-            if (this.isSelectionMode) return;
+            if (this.isSelectionMode) {
+                this.startBrush(item);
+                return;
+            }
             this.pressTimer = setTimeout(() => {
                 this.enterSelectionMode(item);
             }, 600);
         },
-        handleItemClick(item) {
+        handleMouseEnter(item) {
+            if (this.brushActive && item.id !== this.lastBrushId) this.applyBrush(item.id);
+        },
+        handleMouseLeave() {
+            clearTimeout(this.pressTimer);
+        },
+        handleItemClick(item, e) {
             if (this.isEnteringMode) {
                 this.isEnteringMode = false;
                 return;
+            }
+            if (this.isSelectionMode) {
+                // 滑動結束後瀏覽器補的 click：手指有移動過，或滑鼠剛拖過，就不算點擊
+                const moved = e && (Math.abs(e.clientX - this.startX) > 10 || Math.abs(e.clientY - this.startY) > 10);
+                if (moved || this.justBrushed) {
+                    this.justBrushed = false;
+                    return;
+                }
             }
             if (this.isSelectionMode) {
                 this.toggleSelection(item.id);
@@ -182,13 +228,86 @@ export const HistoryPage = {
         isSelected(id) {
             return this.selectedIds.includes(id);
         },
+        // --- 月份膠囊：多選模式下點一下，全選／取消該月 ---
+        handleMonthClick(month) {
+            if (!this.isSelectionMode) return;
+            const group = this.filteredGroupedTransactions.find(g => g.month === month);
+            if (!group) return;
+            const select = !group.items.every(t => this.isSelected(t.id));
+            group.items.forEach(t => this.setSelected(t.id, select));
+        },
+        monthPillClass(month) {
+            if (!this.isSelectionMode) return 'text-txt-secondary bg-bg-subtle';
+            const group = this.filteredGroupedTransactions.find(g => g.month === month);
+            const picked = group ? group.items.filter(t => this.isSelected(t.id)).length : 0;
+            if (group && picked === group.items.length) return 'bg-gray-700 text-white cursor-pointer';
+            if (picked > 0) return 'text-txt-secondary bg-bg-subtle ring-1 ring-gray-700 cursor-pointer';
+            return 'text-txt-secondary bg-bg-subtle cursor-pointer';
+        },
+        // --- 按住滑過連續選 ---
+        setSelected(id, select) {
+            const idx = this.selectedIds.indexOf(id);
+            if (select && idx === -1) this.selectedIds.push(id);
+            else if (!select && idx !== -1) this.selectedIds.splice(idx, 1);
+        },
+        startBrush(item) {
+            // 從「已選取」的那筆開始滑，就一路取消；否則一路選起
+            this.brushSelect = !this.isSelected(item.id);
+            this.brushActive = true;
+            this.lastBrushId = null;
+            this.applyBrush(item.id);
+            if (window.navigator && window.navigator.vibrate) window.navigator.vibrate(30);
+        },
+        applyBrush(id) {
+            this.lastBrushId = id;
+            this.setSelected(id, this.brushSelect);
+        },
+        brushAt(x, y) {
+            this.lastPoint = { x, y };
+
+            // 滑到畫面上下緣就自動捲動；此時手指多半壓在底部導覽列與 + 按鈕上，判斷點往內縮到它們上方
+            const edge = 70;
+            const dir = y > window.innerHeight - edge ? 1 : (y < edge ? -1 : 0);
+            const hitY = dir > 0 ? Math.min(y, window.innerHeight - 130) : (dir < 0 ? Math.max(y, edge + 20) : y);
+            const el = document.elementFromPoint(x, hitY);
+            const row = el && el.closest ? el.closest('[data-tx-id]') : null;
+            const id = row ? row.getAttribute('data-tx-id') : null;
+            if (id && id !== this.lastBrushId) this.applyBrush(id);
+
+            if (dir !== this.scrollDir) {
+                this.scrollDir = dir;
+                if (dir !== 0 && !this.scrollRaf) this.scrollRaf = requestAnimationFrame(this.autoScrollStep);
+            }
+        },
+        autoScrollStep() {
+            this.scrollRaf = null;
+            if (!this.brushActive || this.scrollDir === 0) return;
+            window.scrollBy(0, this.scrollDir * 12);
+            this.brushAt(this.lastPoint.x, this.lastPoint.y);
+            this.scrollRaf = requestAnimationFrame(this.autoScrollStep);
+        },
+        endBrush() {
+            if (this.brushActive) {
+                this.brushActive = false;
+                // 滑動結束後瀏覽器仍會補一個 click，吃掉它才不會把最後一筆又切回去
+                this.justBrushed = true;
+                setTimeout(() => { this.justBrushed = false; }, 0);
+            }
+            this.scrollDir = 0;
+            this.startItem = null;
+            if (this.scrollRaf) {
+                cancelAnimationFrame(this.scrollRaf);
+                this.scrollRaf = null;
+            }
+        },
         cancelSelection() {
             this.isSelectionMode = false;
             this.selectedIds = [];
             this.isEnteringMode = false;
+            this.endBrush();
         },
         toggleSelectAll() {
-            if (this.selectedIds.length === this.transactions.length) {
+            if (this.allVisibleSelected) {
                 this.selectedIds = [];
             } else {
                 this.selectedIds = this.transactions.map(t => t.id);
