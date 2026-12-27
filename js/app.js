@@ -627,6 +627,41 @@ createApp({
             }
         };
 
+        // 搬移日期區間：只複製、不刪除來源。失敗時回傳 null，設定頁就不會提供刪除
+        const handleCopyLedgerRange = async (form, done = () => {}) => {
+            if (appMode.value !== 'ADMIN') return done(null);
+            syncStatus.value = 'syncing';
+            try {
+                const r = await API.copyTransactionsRange(form);
+                await loadData(true);
+                dialog.alert(`已複製 ${r.tx} 筆紀錄、${r.projects} 個旅行計畫。${r.friends ? `朋友清單加入了 ${r.friends} 位朋友。` : ''}\n確認目標帳本無誤後，再決定要不要刪除原本的紀錄。`, "success");
+                done(r);
+            } catch (e) {
+                console.error("Copy Ledger Range Error", e);
+                dialog.alert("複製失敗: " + (e.message || e));
+                done(null);
+            } finally {
+                syncStatus.value = 'idle';
+            }
+        };
+
+        const handleDeleteLedgerRange = async ({ ledgerId, ids }, done = () => {}) => {
+            if (appMode.value !== 'ADMIN' || !ledgerId || !ids?.length) return done(null);
+            syncStatus.value = 'syncing';
+            try {
+                const n = await API.deleteTransactionsRange(ids, ledgerId);
+                await loadData(true);
+                dialog.alert(`已刪除原本帳本的 ${n} 筆紀錄。`, "success");
+                done(n);
+            } catch (e) {
+                console.error("Delete Ledger Range Error", e);
+                dialog.alert("刪除失敗: " + (e.message || e) + "\n目標帳本的複本不受影響，可以重新整理後再試一次。");
+                done(null);
+            } finally {
+                syncStatus.value = 'idle';
+            }
+        };
+
         const handleSubmit = async (targetForm) => {
             if (appMode.value === 'VIEWER') return;
             // Removed blocking loading.value check to allow optimistic updates
@@ -1015,6 +1050,7 @@ createApp({
             handleSubmit, handleDelete, handleDeleteMultiple, handleEditItem,
             ledgers, activeLedgerId, ledgerLabel,
             handleSwitchLedger, handleCreateLedger, handleRenameLedger, handleDeleteLedger, handleImportLegacy,
+            handleCopyLedgerRange, handleDeleteLedgerRange,
             formatNumber: (n) => new Intl.NumberFormat().format(Math.round(n || 0)),
             getTabIcon,
             toggleCurrency: () => {

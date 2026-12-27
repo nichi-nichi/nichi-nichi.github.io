@@ -170,6 +170,40 @@ export const SettingsPage = {
                           匯入舊資料到主帳本
                       </button>
 
+                      <button @click="isMovingRange = !isMovingRange" class="w-full py-2 text-[10px] text-txt-muted tracking-widest uppercase hover:text-txt-secondary transition-colors">
+                          搬移日期區間的紀錄
+                      </button>
+
+                      <!-- 搬移日期區間：先複製到目標帳本，確認後才刪除來源 -->
+                      <div v-if="isMovingRange" class="space-y-2 bg-white p-3 rounded-xl">
+                          <p class="text-[9px] text-txt-secondary px-1">把「{{ activeLedgerName }}」某段日期的紀錄複製到另一本帳本。複製完成後，會再問你要不要刪除原本的紀錄。</p>
+                          <label class="text-[10px] text-txt-secondary uppercase tracking-widest px-1">日期區間</label>
+                          <div class="grid grid-cols-[1fr_auto_1fr] gap-2 items-center">
+                              <input type="date" v-model="rangeForm.start" class="bg-bg-subtle px-3 py-2 rounded-xl text-xs outline-none text-txt-primary w-full">
+                              <span class="text-txt-muted">~</span>
+                              <input type="date" v-model="rangeForm.end" class="bg-bg-subtle px-3 py-2 rounded-xl text-xs outline-none text-txt-primary w-full">
+                          </div>
+                          <label class="text-[10px] text-txt-secondary uppercase tracking-widest px-1 pt-1">目標帳本</label>
+                          <app-select v-model="rangeForm.target" :options="rangeTargetOptions" placeholder="請選擇"></app-select>
+                          <input v-if="rangeForm.target === '__new__'" type="text" v-model="rangeForm.newName" maxlength="20" placeholder="新帳本名稱"
+                              class="w-full bg-bg-subtle px-3 py-2 rounded-xl text-xs outline-none text-txt-primary">
+                          <p class="text-[9px] text-txt-secondary px-1">這個區間共有 {{ rangeCount }} 筆紀錄</p>
+                          <button @click="submitRangeCopy" :disabled="movingRange" class="w-full bg-action-primary-bg text-white py-2 rounded-lg text-[10px] tracking-widest uppercase shadow-sm active:scale-95 transition-all disabled:opacity-50">
+                              {{ movingRange ? '複製中…' : '複製到目標帳本' }}
+                          </button>
+
+                          <template v-if="lastCopy">
+                              <p class="text-[9px] text-txt-primary px-1 pt-1">
+                                  已複製 {{ lastCopy.tx }} 筆紀錄到「{{ lastCopy.targetName }}」
+                                  <span v-if="lastCopy.skipped">（{{ lastCopy.skipped }} 筆原本就在目標裡）</span>。
+                              </p>
+                              <button v-if="lastCopy.ids.length" @click="confirmRangeDelete" :disabled="movingRange" class="w-full py-2 text-[10px] text-red-500 tracking-widest uppercase hover:opacity-100 transition-colors disabled:opacity-50">
+                                  刪除原本帳本的 {{ lastCopy.ids.length }} 筆紀錄
+                              </button>
+                              <button v-else @click="isMovingRange = false" class="w-full py-2 text-[10px] text-txt-muted tracking-widest uppercase hover:text-txt-secondary transition-colors">關閉</button>
+                          </template>
+                      </div>
+
                       <div v-if="isAddingLedger" class="space-y-2">
                           <input type="text" v-model="newLedgerName" maxlength="20" placeholder="帳本名稱，例如：2026 春季" @keyup.enter="submitNewLedger"
                               class="w-full bg-white px-3 py-2 rounded-lg text-xs outline-none">
@@ -355,9 +389,13 @@ export const SettingsPage = {
 
     `,
     props: ['config', 'friends', 'projects', 'transactions', 'appMode', 'currentUser', 'categories', 'paymentMethods', 'ledgers', 'activeLedgerId'],
-    emits: ['update-config', 'update-user-data', 'view-project', 'view-friend', 'login', 'logout', 'clear-guest-data', 'create-project', 'open-icon-edit', 'clear-account-data', 'view-import', 'delete-account', 'manage-shared-links', 'current-tab-change', 'create-ledger', 'switch-ledger', 'rename-ledger', 'delete-ledger', 'import-legacy'],
+    emits: ['update-config', 'update-user-data', 'view-project', 'view-friend', 'login', 'logout', 'clear-guest-data', 'create-project', 'open-icon-edit', 'clear-account-data', 'view-import', 'delete-account', 'manage-shared-links', 'current-tab-change', 'create-ledger', 'switch-ledger', 'rename-ledger', 'delete-ledger', 'import-legacy', 'copy-ledger-range', 'delete-ledger-range'],
     data() {
         return {
+            isMovingRange: false,
+            rangeForm: { start: '', end: '', target: '', newName: '' },
+            movingRange: false,
+            lastCopy: null,
             localConfig: { user_name: '', fx_rate: 0.22 },
             saving: false,
             sheetUrl: CONFIG.SPREADSHEET_URL,
@@ -381,6 +419,24 @@ export const SettingsPage = {
         };
     },
     computed: {
+        activeLedgerName() {
+            const l = (this.ledgers || []).find(x => x.id === this.activeLedgerId);
+            return l ? l.name : '';
+        },
+        rangeTargetOptions() {
+            const existing = (this.ledgers || [])
+                .filter(l => l.id !== this.activeLedgerId)
+                .map(l => ({ label: l.name, value: l.id }));
+            return [...existing, { label: '建立新帳本…', value: '__new__' }];
+        },
+        rangeCount() {
+            const { start, end } = this.rangeForm;
+            if (!start || !end) return 0;
+            return (this.transactions || []).filter(t => {
+                const d = String(t.spendDate || '').slice(0, 10).replace(/\//g, '-');
+                return d >= start && d <= end;
+            }).length;
+        },
         expenseCategories() {
             return (this.categories || [])
                 .filter(c => c.type === '支出')
@@ -437,6 +493,43 @@ export const SettingsPage = {
         async confirmDeleteLedger(ledger) {
             if (await this.dialog.confirm(`確定要刪除「${ledger.name}」嗎？只有沒有紀錄的帳本可以刪除。`, { title: '刪除帳本' })) {
                 this.$emit('delete-ledger', ledger.id);
+            }
+        },
+        // 搬移日期區間：先複製。成功後 lastCopy 記下這次的結果與可刪除的來源編號
+        async submitRangeCopy() {
+            if (this.movingRange) return;
+            const { start, end, target, newName } = this.rangeForm;
+            if (!start || !end) return this.dialog.alert("請設定完整的日期區間");
+            if (!target) return this.dialog.alert("請選擇目標帳本");
+            if (target === '__new__' && !newName.trim()) return this.dialog.alert("請輸入新帳本名稱");
+            if (!this.rangeCount) return this.dialog.alert("這個日期區間沒有紀錄");
+
+            this.movingRange = true;
+            this.lastCopy = null;
+            try {
+                // 父層處理完會呼叫 done(結果)；失敗時回傳 null
+                const r = await new Promise(done => this.$emit('copy-ledger-range', {
+                    start, end, targetLedgerId: target === '__new__' ? '' : target, newLedgerName: target === '__new__' ? newName : ''
+                }, done));
+                if (r) {
+                    this.lastCopy = { ...r, targetName: (this.ledgers || []).find(l => l.id === r.targetLedgerId)?.name || '' };
+                    if (target === '__new__') { this.rangeForm.target = r.targetLedgerId; this.rangeForm.newName = ''; }
+                }
+            } finally {
+                this.movingRange = false;
+            }
+        },
+        async confirmRangeDelete() {
+            const c = this.lastCopy;
+            if (!c || !c.ids.length || this.movingRange) return;
+            const ok = await this.dialog.confirm(`確定要刪除「${this.activeLedgerName}」裡這 ${c.ids.length} 筆紀錄嗎？\n複製到「${c.targetName}」的那一份會保留。`, { title: '刪除來源紀錄', confirmText: '刪除' });
+            if (!ok) return;
+            this.movingRange = true;
+            try {
+                const n = await new Promise(done => this.$emit('delete-ledger-range', { ledgerId: c.sourceLedgerId, ids: c.ids }, done));
+                if (n !== null && n !== undefined) this.lastCopy = null;
+            } finally {
+                this.movingRange = false;
             }
         },
         async saveSettings() {

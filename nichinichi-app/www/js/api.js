@@ -224,6 +224,138 @@ export const API = {
         return snap.docs.map(d => d.id);
     },
 
+    // 建立帳本文件但不切換過去（createLedger 會切換）
+    async _createLedgerDoc(uid, name) {
+        const clean = cleanLedgerName(name);
+        const existing = await getDocs(collection(db, 'users', uid, 'ledgers'));
+        if (existing.docs.some(d => d.data().name === clean)) throw new Error('已有同名帳本');
+
+        const ledgerId = 'l_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        await setDoc(ledgerRef(uid, ledgerId), { name: clean, createdAt: serverTimestamp(), friends: [] });
+        return { id: ledgerId, name: clean };
+    },
+
+    // 設定 → 帳本 → 搬移日期區間，第一步：把使用中帳本某段日期的紀錄「複製」到另一本（或新）帳本。
+    // 只複製不刪除；來源要等複製成功、使用者確認後，才由 deleteTransactionsRange 另外刪除。
+    // 紀錄與旅行計畫都沿用原編號；目標已有同編號的紀錄就跳過，所以重複執行不會覆蓋也不會多出一份。
+    async copyTransactionsRange({ start, end, targetLedgerId = '', newLedgerName = '' } = {}) {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        const uid = user.uid;
+        const sourceId = activeLedgerId;
+        if (!start || !end) throw new Error('請設定完整的日期區間');
+        if (start > end) throw new Error('起始日期不能晚於結束日期');
+        if (targetLedgerId === sourceId) throw new Error('不能選擇使用中的帳本，請先切換到要搬出的帳本');
+
+        const day = (v) => String(v || '').slice(0, 10).replace(/\//g, '-');
+        const sourceSnap = await getDocs(txCol(uid, sourceId));
+        const inRange = sourceSnap.docs.filter(d => {
+            const d0 = day(d.data().spendDate);
+            return d0 && d0 >= start && d0 <= end;
+        });
+        if (!inRange.length) throw new Error('這個日期區間沒有紀錄');
+
+        // 到這裡都還沒寫入任何東西
+        const target = newLedgerName ? await this._createLedgerDoc(uid, newLedgerName) : { id: targetLedgerId };
+        if (!target.id) throw new Error('請選擇目標帳本');
+        const targetId = target.id;
+
+        const targetTx = new Map((await getDocs(txCol(uid, targetId))).docs.map(d => [d.id, JSON.stringify(d.data())]));
+        const toCopy = inRange.filter(d => !targetTx.has(d.id));
+        // 目標已有同編號的紀錄就跳過；內容完全相同代表先前複製過，來源一樣可以刪
+        const skippedSame = inRange.filter(d => targetTx.has(d.id) && targetTx.get(d.id) === JSON.stringify(d.data()));
+        const skippedOther = inRange.length - toCopy.length - skippedSame.length;
+
+        // 旅行計畫：紀錄掛到的計畫一併帶過去；目標有同編號但內容不同的計畫就停下，不覆蓋
+        const projectIds = [...new Set(inRange.map(d => d.data().projectId).filter(Boolean))];
+        const targetProjects = new Map((await getDocs(projectCol(uid, targetId))).docs.map(d => [d.id, d.data()]));
+        const projectKey = (p) => {
+            const n = p && typeof p.name === 'object' ? p.name.name : p.name;
+            return JSON.stringify([n || '', p.startDate || '', p.endDate || '']);
+        };
+        const projectsToCopy = [];
+        if (projectIds.length) {
+            const sourceProjects = new Map((await getDocs(projectCol(uid, sourceId))).docs.map(d => [d.id, d.data()]));
+            for (const pid of projectIds) {
+                const src = sourceProjects.get(pid);
+                if (!src) continue; // 來源本身就找不到計畫，紀錄照原樣複製
+                const dst = targetProjects.get(pid);
+                if (dst) {
+                    if (projectKey(dst) !== projectKey(src)) {
+                        const n = src.name && typeof src.name === 'object' ? src.name.name : src.name;
+                        throw new Error(`目標帳本已有一個同編號但內容不同的旅行計畫「${n}」，已停止，沒有寫入任何資料`);
+                    }
+                    continue;
+                }
+                projectsToCopy.push({ id: pid, data: src });
+            }
+        }
+
+        // 朋友：紀錄裡出現到的朋友，加入目標帳本的朋友清單
+        const self = uid;
+        const tokens = new Set();
+        inRange.forEach(d => {
+            const t = d.data();
+            if (t.payer && t.payer !== self) tokens.add(t.payer);
+            String(t.friendName || '').split(', ').map(s => s.trim()).filter(s => s && s !== self && s !== '我').forEach(s => tokens.add(s));
+        });
+        const sourceFriends = ((await getDoc(ledgerRef(uid, sourceId))).data() || {}).friends || [];
+        const targetFriendsSnap = await getDoc(ledgerRef(uid, targetId));
+        const targetFriends = Array.isArray(targetFriendsSnap.data()?.friends) ? [...targetFriendsSnap.data().friends] : [];
+        const friendKeys = (f) => (typeof f === 'string' ? [f] : [f.id, f.name]).filter(Boolean);
+        let friendsAdded = 0;
+        sourceFriends.forEach(f => {
+            const keys = friendKeys(f);
+            const used = keys.some(k => tokens.has(k));
+            const present = targetFriends.some(t => friendKeys(t).some(k => keys.includes(k)));
+            if (used && !present) {
+                targetFriends.push(typeof f === 'string' ? f : { ...f });
+                friendsAdded++;
+            }
+        });
+
+        if (projectsToCopy.length) {
+            const batch = writeBatch(db);
+            projectsToCopy.forEach(p => batch.set(doc(projectCol(uid, targetId), p.id), p.data));
+            await batch.commit();
+        }
+        for (let i = 0; i < toCopy.length; i += 450) {
+            const batch = writeBatch(db);
+            toCopy.slice(i, i + 450).forEach(d => batch.set(doc(txCol(uid, targetId), d.id), d.data()));
+            await batch.commit();
+        }
+        if (friendsAdded) await updateDoc(ledgerRef(uid, targetId), { friends: targetFriends });
+
+        console.log(`[API] Copied ${toCopy.length} records from ${sourceId} to ${targetId}`);
+        return {
+            tx: toCopy.length,
+            skipped: skippedSame.length + skippedOther,
+            projects: projectsToCopy.length,
+            friends: friendsAdded,
+            // 來源可刪除的紀錄：這次複製的，加上先前已複製過且內容相同的
+            ids: [...toCopy, ...skippedSame].map(d => d.id),
+            sourceLedgerId: sourceId,
+            targetLedgerId: targetId
+        };
+    },
+
+    // 搬移日期區間，第二步：刪除來源帳本的這批紀錄（複製成功並確認後才呼叫）
+    async deleteTransactionsRange(ids, ledgerId) {
+        const user = auth.currentUser;
+        if (!user) throw new Error("Not logged in");
+        if (!ledgerId) throw new Error("Missing ledger");
+        const uid = user.uid;
+        const list = [...new Set(ids || [])];
+
+        const chunkSize = 450;
+        for (let i = 0; i < list.length; i += chunkSize) {
+            const batch = writeBatch(db);
+            list.slice(i, i + chunkSize).forEach(id => batch.delete(doc(txCol(uid, ledgerId), id)));
+            await batch.commit();
+        }
+        return list.length;
+    },
+
     // Auth wrappers
     async login() {
         try {
