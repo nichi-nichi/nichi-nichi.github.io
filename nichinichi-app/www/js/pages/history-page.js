@@ -52,10 +52,11 @@ export const HistoryPage = {
                   @touchcancel="handleTouchEnd"
                   :data-tx-id="item.id"
                   class="bg-white p-5 rounded-[1.8rem] muji-shadow flex justify-between items-center active:scale-[0.98] transition-all relative overflow-hidden"
-                  :class="{ 'ring-2 ring-gray-100 bg-gray-50/30': isSelected(item.id), 'touch-action-none': isSelectionMode }">
+                  :class="{ 'ring-2 ring-gray-100 bg-gray-50/30': isSelected(item.id) }">
                 
-                <!-- 選取勾選圓圈 -->
-                <div v-if="isSelectionMode" class="mr-3 animate-in fade-in duration-200 shrink-0">
+                <!-- 選取勾選圓圈：多選模式下從這裡按住滑動，可以連續選取滑過的紀錄；卡片本體保留給捲動 -->
+                <div v-if="isSelectionMode" class="mr-2 -ml-2 -my-3 py-3 px-2 animate-in fade-in duration-200 shrink-0 cursor-pointer" style="touch-action: none"
+                     @touchstart.stop="handleBrushStart(item, $event)" @touchmove.stop="handleBrushMove">
                     <div class="w-5 h-5 rounded-full border border-bdr-outline flex items-center justify-center transition-colors"
                          :class="isSelected(item.id) ? 'bg-gray-700 border-gray-700' : 'bg-white'">
                         <span v-if="isSelected(item.id)" class="material-symbols-rounded text-white text-[10px]">check</span>
@@ -109,7 +110,6 @@ export const HistoryPage = {
             brushActive: false,
             brushSelect: true,   // 這次滑動是「選起」還是「取消」
             lastBrushId: null,
-            startItem: null,
             justBrushed: false,  // 滑動結束後吃掉緊接的 click
             scrollDir: 0,
             scrollRaf: null,
@@ -146,11 +146,7 @@ export const HistoryPage = {
         handleTouchStart(item, e) {
             this.startX = e.touches[0].clientX;
             this.startY = e.touches[0].clientY;
-            if (this.isSelectionMode) {
-                // 多選模式：先等手指移動一段距離，才算開始滑選
-                this.startItem = item;
-                return;
-            }
+            if (this.isSelectionMode) return;
             this.pressTimer = setTimeout(() => {
                 this.enterSelectionMode(item);
             }, 600);
@@ -164,16 +160,20 @@ export const HistoryPage = {
             const y = e.touches[0].clientY;
             const deltaX = Math.abs(x - this.startX);
             const deltaY = Math.abs(y - this.startY);
-            if (this.isSelectionMode) {
-                if (!this.brushActive && (deltaX > 10 || deltaY > 10)) {
-                    if (this.startItem) this.startBrush(this.startItem);
-                }
-                if (this.brushActive) this.brushAt(x, y);
-                return;
-            }
             if (deltaX > 10 || deltaY > 10) {
                 clearTimeout(this.pressTimer);
             }
+        },
+        // 手指按在勾選圈上：馬上開始滑選，移動時沿路套用
+        handleBrushStart(item, e) {
+            this.startX = e.touches[0].clientX;
+            this.startY = e.touches[0].clientY;
+            this.startBrush(item);
+        },
+        handleBrushMove(e) {
+            if (!this.brushActive) return;
+            const t = e.touches[0];
+            this.brushAt(t.clientX, t.clientY);
         },
         handleMouseDown(item) {
             if (this.isSelectionMode) {
@@ -294,7 +294,6 @@ export const HistoryPage = {
                 setTimeout(() => { this.justBrushed = false; }, 0);
             }
             this.scrollDir = 0;
-            this.startItem = null;
             if (this.scrollRaf) {
                 cancelAnimationFrame(this.scrollRaf);
                 this.scrollRaf = null;
